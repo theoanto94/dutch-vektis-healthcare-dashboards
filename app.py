@@ -1,9 +1,12 @@
 """
 Dutch Healthcare Cost Explorer — Plotly Dash dashboard.
 
-Reads from `identifier.db` (built by `preprocessing.py`). Data access, styling
-and charts live in the `dashboard` package; this module holds the layout and
-the callbacks.
+One dashboard with two sidebar sections: *Explore* (the EDA pages, below) and
+*Models* (model comparison, diagnostics and SHAP, in `dashboard.model_pages`
+under ``/models``). The EDA data comes from `identifier.db` (built by
+`preprocessing.py`), the model results from the artifacts of `modeling`. Data
+access, styling and charts live in the `dashboard` package; this module holds
+the EDA layout and callbacks and hosts both sections.
 Run with: `uv run python app.py` then open http://127.0.0.1:8050
 """
 
@@ -13,8 +16,9 @@ import pandas as pd
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from dashboard import data as d, shell
+from dashboard import data as d, model_charts, model_pages, shell
 from dashboard.charts import CHARTS
+from dashboard.registry import Registry
 from dashboard.shell import data_table, labelled, panel, row, tile
 from dashboard.theme import fmt_eur, fmt_num, sparkline
 
@@ -206,15 +210,25 @@ def page_data() -> list:
 app = shell.create_app(__name__, "Dutch Healthcare Cost Explorer")
 server = app.server  # for WSGI deployment
 
+EDA_FOOTER = ("Source: Vektis postcode-3 healthcare claims · CBS Gebieden in Nederland 2023 · "
+              "CBS CPI. Amounts in constant 2020 euros.")
+
 app.layout = shell.frame(
     brand=("bi-heart-pulse-fill", "Healthcare Cost", "Explorer · Netherlands"),
-    pages=PAGES, filters=filter_bar(), about=about(),
-    footer="Source: Vektis postcode-3 healthcare claims · CBS Gebieden in Nederland 2023 · "
-           "CBS CPI. Amounts in constant 2020 euros.",
-    stores={"age-year-store": d.ACTUAL_MAX_YEAR, "profile-store": DEFAULT_PROFILE},
+    sections={"Explore": PAGES, "Models": model_pages.PAGES},
+    filters={"eda": filter_bar(), "models": model_pages.filter_bar()},
+    about=[("Explore", about()), ("Models", model_pages.ABOUT)],
+    footer=EDA_FOOTER,
+    stores={"age-year-store": d.ACTUAL_MAX_YEAR, "profile-store": DEFAULT_PROFILE,
+            **dict(model_pages.SELECTORS.values())},
 )
 
-shell.wire(app, CHARTS, {"age_year": "age-year-store", "profile": "profile-store"})
+shell.wire(
+    app, Registry.merge(CHARTS, model_charts.CHARTS),
+    {"age_year": "age-year-store", "profile": "profile-store",
+     **{name: store for name, (store, _) in model_pages.SELECTORS.items()}},
+    shares={"share": "filter-store", "mshare": model_pages.FILTER_STORE},
+)
 
 
 # Shared filter state
@@ -255,16 +269,16 @@ def filters_from_query(search: str) -> dict:
     Output("f-year", "value"), Output("f-gender", "value"), Output("f-age", "value"),
     Output("f-category", "value"), Output("f-gementee", "value"),
     Input("url", "search"), Input("f-reset", "n_clicks"),
-    Input({"type": "preset", "name": ALL}, "n_clicks"),
+    Input({"type": "preset", "name": ALL}, "n_clicks"), State("url", "pathname"),
 )
-def set_filters(search, _reset, _presets_clicked):
+def set_filters(search, _reset, _presets_clicked, path):
     """Write the filter controls from a shared link, a preset or the reset button."""
     trigger = ctx.triggered_id
     if isinstance(trigger, dict):
         return PRESETS[trigger["name"]], no_update, no_update, no_update, no_update
     if trigger == "f-reset":
         f = d.DEFAULT_FILTERS
-    elif search:
+    elif search and not model_pages.is_models(path):
         f = filters_from_query(search)
     else:
         raise PreventUpdate
@@ -293,12 +307,25 @@ def update_filter_store(years, gender, age_groups, category, gementees):
 # Pages
 
 @app.callback(
+    Output("bar-eda", "style"), Output("bar-models", "style"), Input("url", "pathname"),
+)
+def toggle_bars(path):
+    """Show the filter bar of the section the page belongs to; both stay mounted."""
+    hidden = {"display": "none"}
+    return (hidden, None) if model_pages.is_models(path) else (None, hidden)
+
+
+@app.callback(
     Output("page", "children"), Input("url", "pathname"),
     State("age-year-store", "data"), State("profile-store", "data"),
+    State(model_pages.FILTER_STORE, "data"),
+    *[State(store, "data") for store, _ in model_pages.SELECTORS.values()],
 )
-def show_page(path, age_year, profile):
+def show_page(path, age_year, profile, model_filters, *selected):
     """Body of the page at *path*."""
-    if path == "/temporal":
+    if model_pages.is_models(path):
+        body = model_pages.body(path, model_filters, dict(zip(model_pages.SELECTORS, selected)))
+    elif path == "/temporal":
         body = page_temporal()
     elif path == "/demographics":
         body = page_demographics(age_year)
@@ -314,10 +341,15 @@ def show_page(path, age_year, profile):
     return html.Div(body, key=path)
 
 
-@app.callback(Output("page-head", "children"), Input("url", "pathname"),
-              Input("filter-store", "data"))
-def page_head(path, f):
-    """Page title and the filters in force."""
+@app.callback(Output("page-head", "children"), Output("footer", "children"),
+              Input("url", "pathname"), Input("filter-store", "data"),
+              Input(model_pages.FILTER_STORE, "data"))
+def page_head(path, f, model_filters):
+    """Page title, the filters in force and the footer of the section."""
+    if model_pages.is_models(path):
+        if not model_filters:
+            raise PreventUpdate
+        return model_pages.head(path, model_filters), model_pages.FOOTER
     if not f:
         raise PreventUpdate
     name, _, text = PAGES.get(path, PAGES["/"])
@@ -334,7 +366,7 @@ def page_head(path, f):
     highlight = None
     if d.shows_projection(f):
         highlight = f"Projected from {max(f['year_min'], d.ACTUAL_MAX_YEAR + 1)}"
-    return shell.title_bar(name, text, chips, highlight)
+    return shell.title_bar(name, text, chips, highlight), EDA_FOOTER
 
 
 @app.callback(Output("age-year-store", "data"), Input("age-grad-year", "value"))

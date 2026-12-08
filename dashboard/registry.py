@@ -23,6 +23,7 @@ class Chart:
     num: str = ""
     height: int = 340
     needs: tuple = ()
+    filters: str = "filter-store"
 
 
 class NoData(Exception):
@@ -30,14 +31,29 @@ class NoData(Exception):
 
 
 class Registry(dict):
-    """Charts by id."""
+    """Charts by id; *filters* is the id of the store their builders read the filters from."""
+
+    def __init__(self, filters: str = "filter-store"):
+        super().__init__()
+        self.filters = filters
 
     def chart(self, chart_id: str, title: str, subtitle: str, **spec):
         """Register the decorated builder under *chart_id*."""
         def wrap(fn):
-            self[chart_id] = Chart(fn, title, subtitle, **spec)
+            self[chart_id] = Chart(fn, title, subtitle, filters=self.filters, **spec)
             return fn
         return wrap
+
+    @classmethod
+    def merge(cls, *registries: "Registry") -> "Registry":
+        """One registry of several; an id used twice is an error."""
+        out = cls()
+        for r in registries:
+            clash = out.keys() & r.keys()
+            if clash:
+                raise ValueError(f"Chart ids registered twice: {sorted(clash)}")
+            out.update(r)
+        return out
 
     def render(self, chart_id: str, f: dict) -> tuple:
         """Figure and table of *chart_id*; an explanatory blank when there is no data."""

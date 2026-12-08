@@ -136,42 +136,45 @@ def listed(values: list, noun: str) -> str:
     return ", ".join(values) if len(values) <= 3 else f"{len(values)} {noun}"
 
 
-def filter_actions() -> html.Div:
-    """Reset and share buttons of the filter bar."""
+def filter_actions(prefix: str = "") -> html.Div:
+    """Reset and share buttons of a filter bar; *prefix* keeps the ids of a second bar apart."""
     return html.Div([
-        html.Button([icon("bi-arrow-counterclockwise"), "Reset"], id="f-reset",
+        html.Button([icon("bi-arrow-counterclockwise"), "Reset"], id=f"{prefix}f-reset",
                     className="btn-ghost", title="Clear all filters"),
-        html.Button([icon("bi-link-45deg"), "Share"], id="share",
+        html.Button([icon("bi-link-45deg"), "Share"], id=f"{prefix}share",
                     className="btn-ghost", title="Copy a link to this view"),
     ], className="f-actions")
 
 
-def explorer_panel(dims: dict, value: list) -> html.Div:
+def explorer_panel(dims: dict, value: list, prefix: str = "x") -> html.Div:
     """Group-by control, export button and table area of a data explorer."""
     return html.Div([
         html.Div([
             html.Div([html.Div("Group by", className="f-label"), dbc.Checklist(
-                id="x-dims", value=value, inline=True,
+                id=f"{prefix}-dims", value=value, inline=True,
                 options=[{"label": v, "value": k} for k, v in dims.items()])]),
-            html.Button([icon("bi-download"), "Export CSV"], id="x-export",
+            html.Button([icon("bi-download"), "Export CSV"], id=f"{prefix}-export",
                         className="btn-solid"),
         ], className="card-head"),
-        dcc.Loading(html.Div(id="x-table"), type="dot", delay_show=300),
+        dcc.Loading(html.Div(id=f"{prefix}-table"), type="dot", delay_show=300),
     ], className="panel")
 
 
 # Frame
 
-def _sidebar(brand: tuple, pages: dict) -> html.Aside:
-    """Brand, page navigation and the theme switch."""
+def _sidebar(brand: tuple, sections: dict) -> html.Aside:
+    """Brand, page navigation grouped in *sections* and the theme switch."""
     mark, name, sub = brand
+    links = []
+    for title, pages in sections.items():
+        links.append(html.Div(title, className="side-section"))
+        links += [dbc.NavLink([icon(ic), html.Span(label)], href=path, active="exact")
+                  for path, (label, ic, _) in pages.items()]
     return html.Aside([
         html.Div([html.Div(icon(mark), className="brand-mark"),
                   html.Div([html.Div(name, className="brand-name"),
                             html.Div(sub, className="brand-sub")])], className="brand"),
-        dbc.Nav([dbc.NavLink([icon(ic), html.Span(label)], href=path, active="exact")
-                 for path, (label, ic, _) in pages.items()],
-                vertical=True, className="side-nav"),
+        dbc.Nav(links, vertical=True, className="side-nav"),
         html.Div([
             html.Button([icon("bi-info-circle"), html.Span("Methodology")],
                         id="about-open", className="side-btn"),
@@ -197,11 +200,14 @@ _MODAL = [
 ]
 
 
-def _about(items: list) -> dbc.Offcanvas:
-    """Panel of (heading, text) definitions."""
-    return dbc.Offcanvas([html.Div([html.H6(h), html.P(p)]) for h, p in items],
-                         id="about", title="Methodology", placement="end", is_open=False,
-                         className="about")
+def _about(sections: list) -> dbc.Offcanvas:
+    """Panel of definitions: a list of (section, [(heading, text), ...])."""
+    body = []
+    for title, items in sections:
+        body.append(html.H5(title, className="about-section"))
+        body += [html.Div([html.H6(h), html.P(p)]) for h, p in items]
+    return dbc.Offcanvas(body, id="about", title="Methodology", placement="end",
+                         is_open=False, className="about")
 
 
 def create_app(name: str, title: str) -> Dash:
@@ -220,24 +226,32 @@ def create_app(name: str, title: str) -> Dash:
     )
 
 
-def frame(brand: tuple, pages: dict, filters, about: list, footer: str,
+def frame(brand: tuple, sections: dict, filters: dict, about: list, footer: str,
           stores: dict) -> html.Div:
-    """Layout of a dashboard; *stores* maps extra store ids to their initial data."""
+    """Layout of a dashboard.
+
+    *sections* maps a sidebar heading to its pages. *filters* maps a section key to its
+    filter bar, wrapped as ``bar-<key>`` so that one can be shown at a time; each bar's
+    callbacks fill their own filter store (``filter-store`` and ``model-filter-store``).
+    *stores* maps extra store ids to their initial data.
+    """
     return html.Div([
         # callback-nav: callbacks may change page without a reload, which would drop the filters.
         dcc.Location(id="url", refresh="callback-nav"),
         dcc.Store(id="filter-store"),
+        dcc.Store(id="model-filter-store"),
         dcc.Store(id="theme-store", storage_type="local", data="light"),
         *[dcc.Store(id=k, data=v) for k, v in stores.items()],
         dcc.Store(id="modal-chart"),
         dcc.Download(id="download"),
-        _sidebar(brand, pages),
+        _sidebar(brand, sections),
         html.Main([
-            filters,
+            # className "bar" is display: contents, so the bar stays sticky in `.main`.
+            *[html.Div(bar, id=f"bar-{key}", className="bar") for key, bar in filters.items()],
             html.Div([
                 html.Div(id="page-head"),
                 html.Div(id="page"),
-                html.Footer(footer),
+                html.Footer(footer, id="footer"),
             ], className="content"),
         ], className="main"),
         *_MODAL, _about(about),
@@ -248,33 +262,39 @@ def frame(brand: tuple, pages: dict, filters, about: list, footer: str,
 
 # Callbacks
 
-def wire(app: Dash, registry: Registry, needs: dict) -> None:
+def wire(app: Dash, registry: Registry, needs: dict, shares: dict) -> None:
     """Create the content-independent callbacks.
 
-    One callback per registered chart, all fed by the shared filter store, plus
-    the expanded view, exports, theme switch, share button and methodology
-    panel. *needs* maps the names in `Chart.needs` to store ids. The filter
-    store's ``query`` entry is the query string a shared link carries.
+    One callback per registered chart, each fed by the filter store its registry
+    names (`Chart.filters`), plus the expanded view, exports, theme switch, share
+    buttons and methodology panel. *needs* maps the names in `Chart.needs` to
+    store ids. *shares* maps each share button id to its filter store, whose
+    ``query`` entry is the query string a shared link carries.
     """
-    _wire_frame(app)
+    _wire_frame(app, shares)
     for chart_id, c in registry.items():
         _wire_chart(app, registry, chart_id, [needs[n] for n in c.needs], c.needs)
+
+    filter_stores = list(dict.fromkeys(c.filters for c in registry.values()))
 
     @app.callback(
         Output("modal", "is_open"), Output("modal-chart", "data"),
         Output("m-title", "children"), Output("m-graph", "figure"),
         Output("m-table", "children"), Output("m-export", "disabled"),
         Input({"type": "expand", "chart": ALL}, "n_clicks"),
-        State("filter-store", "data"), State("theme-store", "data"),
+        State("theme-store", "data"),
+        *[State(store, "data") for store in filter_stores],
         *[State(store, "data") for store in needs.values()],
         prevent_initial_call=True,
     )
-    def expand(clicks, f, theme, *extra):
+    def expand(clicks, theme, *stores):
         """Show a chart enlarged, with its data as a table."""
         # Mounting a page also triggers this callback, without a click.
         if not ctx.triggered_id or not any(clicks) or not ctx.triggered[0]["value"]:
             raise PreventUpdate
         chart_id = ctx.triggered_id["chart"]
+        f = dict(zip(filter_stores, stores))[registry[chart_id].filters]
+        extra = stores[len(filter_stores):]
         state = {**f, "theme": theme, **dict(zip(needs, extra))}
         fig, df = registry.render(chart_id, state)
         c = registry[chart_id]
@@ -299,7 +319,8 @@ def _wire_chart(app: Dash, registry: Registry, chart_id: str, stores: list,
                 names: tuple) -> None:
     """Create the callback that draws *chart_id*."""
     @app.callback(
-        Output(chart_id, "figure"), Input("filter-store", "data"), Input("theme-store", "data"),
+        Output(chart_id, "figure"), Input(registry[chart_id].filters, "data"),
+        Input("theme-store", "data"),
         *[Input(store, "data") for store in stores],
     )
     def draw(f, theme, *extra):
@@ -308,19 +329,20 @@ def _wire_chart(app: Dash, registry: Registry, chart_id: str, stores: list,
         return registry.render(chart_id, {**f, "theme": theme, **dict(zip(names, extra))})[0]
 
 
-def _wire_frame(app: Dash) -> None:
-    """Share button, theme switch and methodology panel."""
-    app.clientside_callback(
-        """
-        function(n, f, path) {
-            if (!n || !f) { return window.dash_clientside.no_update; }
-            return navigator.clipboard.writeText(location.origin + path + "?" + f.query)
-                .then(() => true, () => window.dash_clientside.no_update);
-        }
-        """,
-        Output("share-toast", "is_open"), Input("share", "n_clicks"),
-        State("filter-store", "data"), State("url", "pathname"), prevent_initial_call=True,
-    )
+def _wire_frame(app: Dash, shares: dict) -> None:
+    """Share buttons, theme switch and methodology panel."""
+    for button, store in shares.items():
+        app.clientside_callback(
+            """
+            function(n, f, path) {
+                if (!n || !f) { return window.dash_clientside.no_update; }
+                return navigator.clipboard.writeText(location.origin + path + "?" + f.query)
+                    .then(() => true, () => window.dash_clientside.no_update);
+            }
+            """,
+            Output("share-toast", "is_open", allow_duplicate=True), Input(button, "n_clicks"),
+            State(store, "data"), State("url", "pathname"), prevent_initial_call=True,
+        )
     app.clientside_callback(
         "function(n, t) { return t === 'dark' ? 'light' : 'dark'; }",
         Output("theme-store", "data"), Input("theme-toggle", "n_clicks"),

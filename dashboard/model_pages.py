@@ -1,17 +1,18 @@
-"""Model results dashboard — model comparison, diagnostics and explainability.
+"""Models section of the dashboard: model comparison, diagnostics and explainability.
 
-A separate Dash app from the EDA dashboard in `app.py`. It only reads the
-artifacts the `modeling` package persisted and never trains anything at
-runtime. Artifact access and charts live in the `dashboard` package; this
-module holds the layout and the callbacks.
-
-    uv run python app_models.py   # http://127.0.0.1:8051
+Pages, filter bar and callbacks of the model results, hosted by `app.py` under
+``/models``. It only reads the artifacts the `modeling` package persisted and
+never trains anything at runtime. Its callbacks are registered with
+`dash.callback` when this module is imported. Component ids that the EDA pages
+also use carry an ``m`` prefix (``model-filter-store``, ``mkpi-strip``,
+``minsights``, ``mx-*``, ``mf-reset``, ``mshare``) so the two sections never
+clash.
 """
 
 from urllib.parse import parse_qs, urlencode
 
 import pandas as pd
-from dash import Input, Output, State, ctx, dcc, html
+from dash import Input, Output, State, callback, ctx, dcc, html
 from dash.exceptions import PreventUpdate
 
 from dashboard import model_data as d, shell
@@ -20,27 +21,28 @@ from dashboard.shell import data_table, labelled, panel, row, tile
 from dashboard.theme import fmt_eur, fmt_num
 from modeling import config
 
-PORT = 8051
+ROOT = "/models"
+FILTER_STORE = "model-filter-store"
 EXPORT_ROW_LIMIT  = 200_000
 PREVIEW_ROW_LIMIT = 2_000
 
 PAGES = {
-    "/": ("Overview", "bi-grid-1x2",
-          "How well the cost rate can be predicted, and where it goes wrong"),
-    "/comparison": ("Model comparison", "bi-trophy",
-                    "Accuracy, certainty and training cost of every model"),
-    "/diagnostics": ("Prediction diagnostics", "bi-bullseye",
-                     "How the selected model's predictions line up with reality"),
-    "/segments": ("Segmented performance", "bi-layers",
-                  "Performance by age, region and cost category"),
-    "/learning": ("Learning curves", "bi-graph-up",
-                  "Whether more data would help"),
-    "/shap": ("SHAP explainability", "bi-lightbulb",
-              "What drives the predictions of the tree models"),
-    "/model": ("Model card", "bi-card-text",
-               "One model in detail, against a benchmark"),
-    "/data": ("Data explorer", "bi-table",
-              "Aggregate test performance your way and export it"),
+    ROOT: ("Overview", "bi-grid-1x2",
+           "How well the cost rate can be predicted, and where it goes wrong"),
+    f"{ROOT}/comparison": ("Model comparison", "bi-trophy",
+                           "Accuracy, certainty and training cost of every model"),
+    f"{ROOT}/diagnostics": ("Prediction diagnostics", "bi-bullseye",
+                            "How the selected model's predictions line up with reality"),
+    f"{ROOT}/segments": ("Segmented performance", "bi-layers",
+                         "Performance by age, region and cost category"),
+    f"{ROOT}/learning": ("Learning curves", "bi-graph-up",
+                         "Whether more data would help"),
+    f"{ROOT}/shap": ("SHAP explainability", "bi-lightbulb",
+                     "What drives the predictions of the tree models"),
+    f"{ROOT}/model": ("Model card", "bi-card-text",
+                      "One model in detail, against a benchmark"),
+    f"{ROOT}/data": ("Data explorer", "bi-table",
+                     "Aggregate test performance your way and export it"),
 }
 
 # Page-local selectors: name -> (store id, initial value)
@@ -53,11 +55,19 @@ SELECTORS = {
     "bench": ("bench-store", "linear"),
 }
 
+FOOTER = ("Models trained on 2011–2020, tested on 2021–2023. Cost rates in constant 2020 euros "
+          "per insured year, weighted by insured years. Source: Vektis · CBS.")
+
+
+def is_models(path: str) -> bool:
+    """Whether *path* belongs to this section."""
+    return bool(path) and (path == ROOT or path.startswith(ROOT + "/"))
+
 
 # Components
 
 def graph_card(chart_id: str, extra=None) -> html.Div:
-    """Card of one of this dashboard's charts."""
+    """Card of one of this section's charts."""
     return shell.graph_card(CHARTS, chart_id, extra)
 
 
@@ -75,7 +85,7 @@ def notice(text: str) -> html.Div:
 # Layout
 
 def filter_bar() -> html.Div:
-    """Persistent top bar holding the global filters."""
+    """Top bar holding the model filters."""
     return html.Div([
         labelled("Model", dcc.Dropdown(
             id="f-model", value=d.DEFAULT_FILTERS["model"], clearable=False, maxHeight=380,
@@ -93,7 +103,7 @@ def filter_bar() -> html.Div:
         labelled("Region / gemeente", dcc.Dropdown(
             id="f-regions", value=[], multi=True, placeholder="All gemeenten", maxHeight=380,
             options=d.REGION_OPTIONS)),
-        shell.filter_actions(),
+        shell.filter_actions("m"),
     ], className="filterbar filterbar-models")
 
 
@@ -121,12 +131,12 @@ ABOUT = [
 def page_overview(f: dict, sel: dict) -> list:
     """Layout of the overview page."""
     insights = panel("Key findings", "Computed from the current filters",
-                     html.Div(id="insights"))
+                     html.Div(id="minsights"))
     return [
-        html.Div(id="kpi-strip"),
-        row((insights, 5), (graph_card("chart-o-gain"), 7)),
-        row((graph_card("chart-o-level"), 6), (graph_card("chart-o-drift"), 6)),
-        row((graph_card("chart-o-share"), 6), (graph_card("chart-o-category"), 6)),
+        html.Div(id="mkpi-strip"),
+        row((insights, 5), (graph_card("chart-m-o-gain"), 7)),
+        row((graph_card("chart-m-o-level"), 6), (graph_card("chart-m-o-drift"), 6)),
+        row((graph_card("chart-m-o-share"), 6), (graph_card("chart-m-o-category"), 6)),
     ]
 
 
@@ -137,9 +147,9 @@ def page_comparison(f: dict, sel: dict) -> list:
                "year, age and region filters apply on the other pages."),
         row((panel("Test metrics", "Best value per column highlighted; selected model in bold",
                    html.Div(id="table-1-1"), num="1.1"), 7),
-            (graph_card("chart-1-2", selector("cmp_metric", d.METRIC_OPTIONS,
-                                              sel["cmp_metric"], "136px")), 5)),
-        row((graph_card("chart-1-4"), 6), (graph_card("chart-1-5"), 6)),
+            (graph_card("chart-m-1-2", selector("cmp_metric", d.METRIC_OPTIONS,
+                                                sel["cmp_metric"], "136px")), 5)),
+        row((graph_card("chart-m-1-4"), 6), (graph_card("chart-m-1-5"), 6)),
         row((panel("Computational cost", "In the style of Orji & Ukwandu (2024), Table 7",
                    html.Div(id="table-1-3"), num="1.3"), 12)),
     ]
@@ -148,17 +158,17 @@ def page_comparison(f: dict, sel: dict) -> list:
 def page_diagnostics(f: dict, sel: dict) -> list:
     """Layout of Tab 2 (prediction diagnostics)."""
     return [
-        html.Div(id="kpi-strip"),
-        row((graph_card("chart-2-1"), 12)),
-        row((graph_card("chart-2-3"), 6), (graph_card("chart-2-4"), 6)),
-        row((graph_card("chart-2-5"), 6), (graph_card("chart-2-6"), 6)),
+        html.Div(id="mkpi-strip"),
+        row((graph_card("chart-m-2-1"), 12)),
+        row((graph_card("chart-m-2-3"), 6), (graph_card("chart-m-2-4"), 6)),
+        row((graph_card("chart-m-2-5"), 6), (graph_card("chart-m-2-6"), 6)),
     ]
 
 
 def page_segments(f: dict, sel: dict) -> list:
     """Layout of Tab 3 (segmented performance)."""
     return [
-        html.Div(id="kpi-strip"),
+        html.Div(id="mkpi-strip"),
         row((panel("Segmented metrics", "Every model under the current filters",
                    html.Div(id="table-3-1"), num="3.1"), 12)),
         html.Div([
@@ -171,17 +181,17 @@ def page_segments(f: dict, sel: dict) -> list:
             selector("seg_metric", d.METRIC_OPTIONS, sel["seg_metric"], "136px"),
             html.Span("Applies to cards 3.2 to 3.4.", className="hint"),
         ], className="inline-control"),
-        row((graph_card("chart-3-2"), 6), (graph_card("chart-3-3"), 6)),
-        row((graph_card("chart-3-4"), 12)),
-        row((graph_card("chart-3-5"), 12)),
+        row((graph_card("chart-m-3-2"), 6), (graph_card("chart-m-3-3"), 6)),
+        row((graph_card("chart-m-3-4"), 12)),
+        row((graph_card("chart-m-3-5"), 12)),
     ]
 
 
 def page_learning(f: dict, sel: dict) -> list:
     """Layout of Tab 4 (learning curves)."""
-    return [row((graph_card("chart-5-1"), 12)),
+    return [row((graph_card("chart-m-5-1"), 12)),
             html.Div(id="note-5-2"),
-            row((graph_card("chart-5-3"), 12))]
+            row((graph_card("chart-m-5-3"), 12))]
 
 
 def page_shap(f: dict, sel: dict) -> list:
@@ -201,10 +211,10 @@ def page_shap(f: dict, sel: dict) -> list:
     ], className="card-actions card-controls")
     return [
         html.Div(id="note-shap"),
-        row((graph_card("chart-6-1"), 7), (graph_card("chart-6-2"), 5)),
-        row((graph_card("chart-6-3"), 12)),
-        row((graph_card("chart-6-4", controls), 12)),
-        row((graph_card("chart-6-5"), 5), (graph_card("chart-6-6"), 7)),
+        row((graph_card("chart-m-6-1"), 7), (graph_card("chart-m-6-2"), 5)),
+        row((graph_card("chart-m-6-3"), 12)),
+        row((graph_card("chart-m-6-4", controls), 12)),
+        row((graph_card("chart-m-6-5"), 5), (graph_card("chart-m-6-6"), 7)),
     ]
 
 
@@ -217,7 +227,7 @@ def page_model(f: dict, sel: dict) -> list:
             html.Span("The model itself is the one in the filter bar.", className="hint")],
             className="inline-control"),
         html.Div(id="model-tiles"),
-        row((graph_card("chart-7-1"), 6), (graph_card("chart-7-2"), 6)),
+        row((graph_card("chart-m-7-1"), 6), (graph_card("chart-m-7-2"), 6)),
         row((panel("Configuration", "Chosen by grid search with K-fold CV on 2011–2020",
                    html.Div(id="table-7-3"), num="7.3"), 4),
             (panel("Metrics per cost category", "Full test set; rank among all models by RMSE",
@@ -227,31 +237,42 @@ def page_model(f: dict, sel: dict) -> list:
 
 def page_data(f: dict, sel: dict) -> list:
     """Layout of the data explorer."""
-    return [shell.explorer_panel(d.EXPLORER_DIMS, ["model"])]
+    return [shell.explorer_panel(d.EXPLORER_DIMS, ["model"], prefix="mx")]
 
 
-BUILDERS = {"/": page_overview, "/comparison": page_comparison,
-            "/diagnostics": page_diagnostics, "/segments": page_segments,
-            "/learning": page_learning, "/shap": page_shap, "/model": page_model,
-            "/data": page_data}
+BUILDERS = {ROOT: page_overview, f"{ROOT}/comparison": page_comparison,
+            f"{ROOT}/diagnostics": page_diagnostics, f"{ROOT}/segments": page_segments,
+            f"{ROOT}/learning": page_learning, f"{ROOT}/shap": page_shap,
+            f"{ROOT}/model": page_model, f"{ROOT}/data": page_data}
 
-app = shell.create_app(__name__, "Healthcare Model Results")
-server = app.server  # for WSGI deployment
 
-app.layout = shell.frame(
-    brand=("bi-cpu-fill", "Model Results", "Healthcare cost · NL"),
-    pages=PAGES, filters=filter_bar(), about=ABOUT,
-    footer="Trained on 2011–2020, tested on 2021–2023. Cost rates in constant 2020 euros per "
-           "insured year, weighted by insured years. Source: Vektis · CBS.",
-    stores=dict(SELECTORS.values()),
-)
+def body(path: str, f: dict, sel: dict):
+    """Body of the model page at *path*; *sel* holds the page-local selections."""
+    if not d.ready():
+        return notice("No model artifacts found. Run `uv run python -m modeling.train`, "
+                      "`-m modeling.tier4_stacking`, then `-m modeling.evaluate` first.")
+    return BUILDERS.get(path, page_overview)(f or d.DEFAULT_FILTERS, sel)
 
-shell.wire(app, CHARTS, {name: store for name, (store, _) in SELECTORS.items()})
+
+def head(path: str, f: dict) -> list:
+    """Page title and the filters in force."""
+    name, _, text = PAGES.get(path, PAGES[ROOT])
+    total_only = path in (f"{ROOT}/shap", f"{ROOT}/learning")
+    chips = [d.MODEL_LABELS[f["model"]],
+             d.TARGET_LABELS[d.TOTAL if total_only else f["target"]]]
+    if path not in (f"{ROOT}/comparison", f"{ROOT}/learning"):
+        chips.append(f"{f['year_min']}–{f['year_max']}" if f["year_min"] != f["year_max"]
+                     else str(f["year_min"]))
+        if f["age_groups"]:
+            chips.append("Age " + shell.listed(sorted(f["age_groups"]), "bands"))
+        if f["regions"]:
+            chips.append(shell.listed([d.REGION_NAME[r] for r in f["regions"]], "gemeenten"))
+    return shell.title_bar(name, text, chips)
 
 
 def _register_selector(name: str, store: str) -> None:
     """Remember the value of the page-local dropdown *name*."""
-    @app.callback(Output(store, "data"), Input(f"sel-{name}", "value"))
+    @callback(Output(store, "data"), Input(f"sel-{name}", "value"))
     def remember(value):
         return value
 
@@ -290,16 +311,16 @@ def filters_from_query(search: str) -> dict:
     return out
 
 
-@app.callback(
+@callback(
     Output("f-model", "value"), Output("f-target", "value"), Output("f-years", "value"),
     Output("f-regions", "value"), Output("f-ages", "value"),
-    Input("url", "search"), Input("f-reset", "n_clicks"),
+    Input("url", "search"), Input("mf-reset", "n_clicks"), State("url", "pathname"),
 )
-def set_filters(search, _reset):
+def set_filters(search, _reset, path):
     """Write the filter controls from a shared link or the reset button."""
-    if ctx.triggered_id == "f-reset":
+    if ctx.triggered_id == "mf-reset":
         f = d.DEFAULT_FILTERS
-    elif search:
+    elif search and is_models(path):
         f = filters_from_query(search)
     else:
         raise PreventUpdate
@@ -307,61 +328,25 @@ def set_filters(search, _reset):
             f["age_groups"])
 
 
-@app.callback(
-    Output("filter-store", "data"),
+@callback(
+    Output(FILTER_STORE, "data"),
     Input("f-model", "value"), Input("f-target", "value"), Input("f-years", "value"),
     Input("f-regions", "value"), Input("f-ages", "value"),
 )
 def update_filter_store(model, target, years, regions, ages):
-    """Collect the filter controls into the shared filter store."""
+    """Collect the filter controls into the model filter store."""
     years = years or [d.YEARS[0], d.YEARS[-1]]
     f = {"model": model, "target": target, "year_min": years[0], "year_max": years[1],
          "regions": regions or [], "age_groups": ages or []}
     return {**f, "query": filters_to_query(f)}
 
 
-@app.callback(Output("f-target", "disabled"), Output("f-target", "className"),
-              Input("url", "pathname"))
+@callback(Output("f-target", "disabled"), Output("f-target", "className"),
+          Input("url", "pathname"))
 def toggle_target_filter(path):
     """Grey out the cost category where only the total is explained."""
-    off = path in ("/shap", "/learning")
+    off = path in (f"{ROOT}/shap", f"{ROOT}/learning")
     return off, "opacity-50" if off else ""
-
-
-# Pages
-
-@app.callback(
-    Output("page", "children"), Input("url", "pathname"), State("filter-store", "data"),
-    *[State(store, "data") for store, _ in SELECTORS.values()],
-)
-def show_page(path, f, *values):
-    """Body of the page at *path*."""
-    if not d.ready():
-        return notice("No model artifacts found. Run `uv run python -m modeling.train`, "
-                      "`-m modeling.tier4_stacking`, then `-m modeling.evaluate` first.")
-    sel = dict(zip(SELECTORS, values))
-    body = BUILDERS.get(path, page_overview)(f or d.DEFAULT_FILTERS, sel)
-    # Without a key of its own a page can be drawn with the previous page's elements.
-    return html.Div(body, key=path)
-
-
-@app.callback(Output("page-head", "children"), Input("url", "pathname"),
-              Input("filter-store", "data"))
-def page_head(path, f):
-    """Page title and the filters in force."""
-    if not f:
-        raise PreventUpdate
-    name, _, text = PAGES.get(path, PAGES["/"])
-    chips = [d.MODEL_LABELS[f["model"]]]
-    chips.append(d.TARGET_LABELS[d.TOTAL if path in ("/shap", "/learning") else f["target"]])
-    if path not in ("/comparison", "/learning"):
-        chips.append(f"{f['year_min']}–{f['year_max']}" if f["year_min"] != f["year_max"]
-                     else str(f["year_min"]))
-        if f["age_groups"]:
-            chips.append("Age " + shell.listed(sorted(f["age_groups"]), "bands"))
-        if f["regions"]:
-            chips.append(shell.listed([d.REGION_NAME[r] for r in f["regions"]], "gemeenten"))
-    return shell.title_bar(name, text, chips)
 
 
 # KPI strip and findings
@@ -375,7 +360,7 @@ def rank_of(df: pd.DataFrame, model: str, metric: str) -> str:
     return f"rank {place} of {len(s)}"
 
 
-@app.callback(Output("kpi-strip", "children"), Input("filter-store", "data"))
+@callback(Output("mkpi-strip", "children"), Input(FILTER_STORE, "data"))
 def kpi_strip(f):
     """KPI tiles of the selected model under the active filters."""
     if not f:
@@ -398,7 +383,7 @@ def kpi_strip(f):
     return html.Div(tiles, className="tiles")
 
 
-@app.callback(Output("insights", "children"), Input("filter-store", "data"))
+@callback(Output("minsights", "children"), Input(FILTER_STORE, "data"))
 def insights(f):
     """Plain-language findings computed from the active filters."""
     if not f:
@@ -482,7 +467,7 @@ def metric_table(df: pd.DataFrame, f: dict, extra: dict = None):
     return data_table(show, decimals=DECIMALS, style_data_conditional=styles)
 
 
-@app.callback(Output("table-1-1", "children"), Input("filter-store", "data"))
+@callback(Output("table-1-1", "children"), Input(FILTER_STORE, "data"))
 def table_1_1(f):
     """1.1 Test metrics per model on the full test set."""
     if not f:
@@ -490,7 +475,7 @@ def table_1_1(f):
     return metric_table(comparison(f), f)
 
 
-@app.callback(Output("table-1-3", "children"), Input("filter-store", "data"))
+@callback(Output("table-1-3", "children"), Input(FILTER_STORE, "data"))
 def table_1_3(f):
     """1.3 Computational cost per model."""
     tm = d.timings()
@@ -504,7 +489,7 @@ def table_1_3(f):
     return data_table(show, decimals={c: 1 for c in show.columns if c.endswith("(MB)")})
 
 
-@app.callback(Output("table-3-1", "children"), Input("filter-store", "data"))
+@callback(Output("table-3-1", "children"), Input(FILTER_STORE, "data"))
 def table_3_1(f):
     """3.1 Metrics per model under the active filters."""
     if not f:
@@ -514,7 +499,7 @@ def table_3_1(f):
 
 # Learning curves and SHAP notes
 
-@app.callback(Output("note-5-2", "children"), Input("filter-store", "data"))
+@callback(Output("note-5-2", "children"), Input(FILTER_STORE, "data"))
 def note_5_2(f):
     """5.2 Plateau check of the selected model's learning curve."""
     if not f:
@@ -531,7 +516,7 @@ def note_5_2(f):
                     className="notice notice-good" if done else "notice")
 
 
-@app.callback(Output("note-shap", "children"), Input("filter-store", "data"))
+@callback(Output("note-shap", "children"), Input(FILTER_STORE, "data"))
 def note_shap(f):
     """Scope of the SHAP page."""
     model = d.shap_model(f) if f else None
@@ -549,7 +534,7 @@ def note_shap(f):
 
 # Model card
 
-@app.callback(Output("model-tiles", "children"), Input("filter-store", "data"))
+@callback(Output("model-tiles", "children"), Input(FILTER_STORE, "data"))
 def model_tiles(f):
     """Headline figures of the selected model."""
     if not f:
@@ -575,7 +560,7 @@ def model_tiles(f):
     return html.Div(tiles, className="tiles")
 
 
-@app.callback(Output("table-7-3", "children"), Input("filter-store", "data"))
+@callback(Output("table-7-3", "children"), Input(FILTER_STORE, "data"))
 def table_7_3(f):
     """7.3 Configuration of the selected model."""
     if not f:
@@ -594,7 +579,7 @@ def table_7_3(f):
                                    columns=["Setting", "Value"]), sort_action="none")
 
 
-@app.callback(Output("table-7-4", "children"), Input("filter-store", "data"))
+@callback(Output("table-7-4", "children"), Input(FILTER_STORE, "data"))
 def table_7_4(f):
     """7.4 Full-test-set metrics of the selected model per cost category."""
     if not f:
@@ -615,8 +600,8 @@ def table_7_4(f):
 EXPLORER_DECIMALS = {"R²": 3, "Cells": 0, "Insured years": 0}
 
 
-@app.callback(Output("x-table", "children"), Input("filter-store", "data"),
-              Input("x-dims", "value"))
+@callback(Output("mx-table", "children"), Input(FILTER_STORE, "data"),
+          Input("mx-dims", "value"))
 def explorer_table(f, dims):
     """Preview of the aggregated test performance."""
     if not f:
@@ -633,16 +618,12 @@ def explorer_table(f, dims):
             data_table(df.head(PREVIEW_ROW_LIMIT).round(4), decimals=EXPLORER_DECIMALS)]
 
 
-@app.callback(Output("download", "data", allow_duplicate=True), Input("x-export", "n_clicks"),
-              State("filter-store", "data"), State("x-dims", "value"),
-              prevent_initial_call=True)
+@callback(Output("download", "data", allow_duplicate=True), Input("mx-export", "n_clicks"),
+          State(FILTER_STORE, "data"), State("mx-dims", "value"),
+          prevent_initial_call=True)
 def export_explorer(n, f, dims):
     """Download the aggregated test performance."""
     if not n or not f:
         raise PreventUpdate
     df = d.explorer(f, dims or [], EXPORT_ROW_LIMIT)
     return dcc.send_data_frame(df.to_csv, "model_performance.csv", index=False)
-
-
-if __name__ == "__main__":
-    app.run(debug=True, port=PORT)

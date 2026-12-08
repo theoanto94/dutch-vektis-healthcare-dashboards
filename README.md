@@ -2,16 +2,18 @@
 
 ![EDA dashboard overview: KPI cards, key findings and the 2011-2030 cost trajectory](docs/eda-dashboard.png)
 
-Two interactive [Plotly Dash](https://dash.plotly.com/) dashboards for exploring
+One interactive [Plotly Dash](https://dash.plotly.com/) dashboard for exploring
 and modelling Dutch health-insurance costs, built on the
 [Vektis Open Data](https://www.vektis.nl/open-data) at the
 **3-digit postal code × age band × gender × year** level (2011–2023, 23 care
-categories, costs deflated to 2020 euros).
+categories, costs deflated to 2020 euros). Run it with
+`uv run python app.py` (port 8050). The sidebar has two sections, each with its
+own filter bar:
 
-| Dashboard | Run | Port | What it is for |
-|---|---|---|---|
-| **EDA explorer** (`app.py`) | `uv run python app.py` | 8050 | Overview, temporal trends, demographics, geography (choropleth by gemeente, PC3 map), gemeente profile benchmarked against the Netherlands, data explorer with export. Optionally extends to **2030** with a projection. |
-| **Model results** (`app_models.py`) | `uv run python app_models.py` | 8051 | Compare 9 models plus a stacked ensemble: metrics, prediction diagnostics, segmented performance, learning curves, **SHAP** feature attributions, model card. |
+| Section | Paths | What it is for |
+|---|---|---|
+| **Explore** | `/`, `/temporal`, … | Overview, temporal trends, demographics, geography (choropleth by gemeente, PC3 map), gemeente profile benchmarked against the Netherlands, data explorer with export. Optionally extends to **2030** with a projection. |
+| **Models** | `/models/...` | Compare 9 models plus a stacked ensemble: metrics, prediction diagnostics, segmented performance, learning curves, **SHAP** feature attributions, model card. |
 
 Behind them sits a complete, reproducible pipeline: DuckDB database build,
 model tuning/training/stacking, TreeSHAP, and a lag-based 2024–2030 projection.
@@ -35,7 +37,7 @@ model tuning/training/stacking, TreeSHAP, and a lag-based 2024–2030 projection
 - Global filters (years, gender, age group, care category, gemeente) apply
   across all views. Projected years (2024–2030) are drawn distinctly.
 
-### Model results
+### Models section
 - **Model comparison** – R², RMSE, MAE, MAPE with bootstrap uncertainty, plus
   training time and memory per model.
 - **Prediction diagnostics** – actual vs predicted, residuals vs fitted,
@@ -91,22 +93,22 @@ uv run python preprocessing.py build-from 'data/*_postcode3.csv'
 If you already have English-header files named `<year>_postcode3_en.csv`, run
 `uv run python preprocessing.py` instead. The build takes a few minutes.
 
-### 3. Run the EDA dashboard
+### 3. Run the dashboard
 ```bash
 uv run python app.py        # http://127.0.0.1:8050
 ```
 
-### 4. (Optional) Train the models and open the results dashboard
+### 4. (Optional) Train the models for the Models section
 ```bash
 uv run python -m modeling.run_all        # tune -> train -> stack -> evaluate   (hours)
-uv run python -m modeling.shap_compute   # TreeSHAP matrices for the SHAP tab
-uv run python app_models.py              # http://127.0.0.1:8051
+uv run python -m modeling.shap_compute   # TreeSHAP matrices for the SHAP page
 ```
+Then open the **Models** section of the dashboard (`/models`).
 Tuned parameters are cached, so stages can be re-run individually
 (`modeling.tune`, `modeling.train`, `modeling.tier4_stacking`,
 `modeling.evaluate`); each accepts model keys to work on a subset, e.g.
-`uv run python -m modeling.train ridge_ag`. The results dashboard **only reads
-`artifacts/`; it never trains**, so its tabs stay empty until the pipeline has
+`uv run python -m modeling.train ridge_ag`. The Models section **only reads
+`artifacts/`; it never trains**, so its pages stay empty until the pipeline has
 run.
 
 ### 5. (Optional) 2024–2030 projection
@@ -118,7 +120,7 @@ with and without the COVID years), refits the deployed configuration and
 projects 2024–2030, growing each cell's exposure by CBS age × sex population
 forecasts. It writes `claims_forecast` and a `claims_extended` view into
 `identifier.db`; the EDA dashboard then picks the projected years up
-automatically. **Stop both dashboards first** (DuckDB write lock).
+automatically. **Stop the dashboard first** (DuckDB write lock).
 
 ## Conventions that matter
 - Every cost rate uses `insured_years` (persons weighted by enrolled fraction
@@ -131,9 +133,8 @@ automatically. **Stop both dashboards first** (DuckDB write lock).
 
 ## Repository layout
 ```
-app.py                    EDA dashboard (port 8050)
-app_models.py             Model results dashboard (port 8051)
-dashboard/                data access, theme, charts, layout shell for both apps
+app.py                    the dashboard (port 8050): Explore pages + hosts the Models section
+dashboard/                data access, theme, charts, layout shell; model_pages.py = Models section
 assets/                   dashboard stylesheet
 preprocessing.py          header translation + DuckDB build
 eda_analysis.py           Marimo exploration notebook
@@ -162,7 +163,7 @@ in `data/` must also cover the new year. Rebuild the database afterwards.
 |---|---|
 | `Library not loaded: @rpath/libomp.dylib` | `brew install libomp` |
 | `Could not set lock on file "identifier.db"` | Another dashboard or notebook holds the database; stop it. |
-| Results dashboard tabs are empty | `artifacts/` is missing; run `modeling.run_all` (and `modeling.shap_compute`). |
+| Models section pages are empty | `artifacts/` is missing; run `modeling.run_all` (and `modeling.shap_compute`). |
 | Choropleth cannot load GeoJSON | `data/gemeente_2023.geojson` is missing; it is downloaded from cartomap on first run if the network is available. |
 | EDA dashboard stops at 2023 | The projection has not been run (step 5). |
 | Old numbers after a rebuild | Results are cached; restart the app. |

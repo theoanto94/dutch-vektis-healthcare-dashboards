@@ -26,7 +26,7 @@ DEPENDENCE_POINTS = 6000
 MODEL_SLOTS = {"random_forest": 0, "xgboost": 1, "lightgbm": 2, "catboost": 3,
                "stacked": 4, "gbm": 5, "ridge_ag": 6}
 
-CHARTS = Registry()
+CHARTS = Registry(filters="model-filter-store")
 chart = CHARTS.chart
 
 
@@ -88,7 +88,7 @@ def _year_axis(fig, f):
 
 # Overview
 
-@chart("chart-o-gain", "Improvement over linear regression",
+@chart("chart-m-o-gain", "Improvement over linear regression",
        "Reduction in RMSE relative to the linear baseline", height=490)
 def overview_gain(f):
     """RMSE reduction of every model against linear regression."""
@@ -120,7 +120,7 @@ def overview_gain(f):
     return fig, out
 
 
-@chart("chart-o-level", "Predicted against actual level",
+@chart("chart-m-o-level", "Predicted against actual level",
        "Cost rate per test year; label: mean residual, + is under-predicted")
 def overview_level(f):
     """Weighted mean actual and predicted rate per test year."""
@@ -142,7 +142,7 @@ def overview_level(f):
                                     "bias_pct": "Mean residual (%)"})
 
 
-@chart("chart-o-drift", "Error as the horizon grows", "RMSE per test year, every model")
+@chart("chart-m-o-drift", "Error as the horizon grows", "RMSE per test year, every model")
 def overview_drift(f):
     """RMSE per test year; the selected model in colour, the others muted."""
     df = _require(d.metrics(f, by=["model", "year"]))
@@ -172,7 +172,7 @@ def overview_drift(f):
     return fig, out.rename_axis("Model").reset_index()
 
 
-@chart("chart-o-share", "Where the error sits",
+@chart("chart-m-o-share", "Where the error sits",
        "Share of squared error against share of insured years, by age band")
 def overview_share(f):
     """Share of weighted squared error and of exposure per age band."""
@@ -193,7 +193,7 @@ def overview_share(f):
                               "Insured years (%)": pop.round(2)})
 
 
-@chart("chart-o-category", "How predictable each category is",
+@chart("chart-m-o-category", "How predictable each category is",
        "R² on the test years, selected model; all cost categories", height=340)
 def overview_category(f):
     """R² of the selected model per cost category."""
@@ -228,7 +228,7 @@ def comparison(f: dict) -> pd.DataFrame:
     return sub.reindex([m for m in config.MODEL_KEYS if m in sub.index])
 
 
-@chart("chart-1-2", "Metric comparison", "Full test set, selected cost category",
+@chart("chart-m-1-2", "Metric comparison", "Full test set, selected cost category",
        num="1.2", height=400, needs=("cmp_metric",))
 def chart_1_2(f):
     """1.2 One metric for every model."""
@@ -253,7 +253,7 @@ def chart_1_2(f):
     return fig, out.iloc[::-1]
 
 
-@chart("chart-1-4", "How certain the ranking is",
+@chart("chart-m-1-4", "How certain the ranking is",
        "RMSE with 95% bootstrap interval; total cost, full test set", num="1.4", height=360)
 def chart_1_4(f):
     """1.4 Bootstrap interval of every model's RMSE (total target)."""
@@ -286,7 +286,7 @@ def chart_1_4(f):
     return fig, out
 
 
-@chart("chart-1-5", "Accuracy against training cost",
+@chart("chart-m-1-5", "Accuracy against training cost",
        "Full-test-set RMSE by training time for all targets (log scale)", num="1.5", height=360)
 def chart_1_5(f):
     """1.5 RMSE against total training time."""
@@ -387,7 +387,7 @@ def _worst_cells(df: pd.DataFrame) -> pd.DataFrame:
         "residual": "Residual"})
 
 
-@chart("chart-2-1", "Actual against predicted",
+@chart("chart-m-2-1", "Actual against predicted",
        "One dot per cell, € per insured year; the table lists the 500 largest errors", num="2.1", height=470)
 def chart_2_1(f):
     """2.1/2.2 Actual vs predicted with identity line, best fit and R²."""
@@ -416,7 +416,7 @@ def chart_2_1(f):
     return fig, _worst_cells(df)
 
 
-@chart("chart-2-3", "Residuals against fitted values",
+@chart("chart-m-2-3", "Residuals against fitted values",
        "Actual − predicted, € per insured year; one dot per cell", num="2.3",
        height=380)
 def chart_2_3(f):
@@ -436,7 +436,7 @@ def chart_2_3(f):
     return fig, _worst_cells(df)
 
 
-@chart("chart-2-4", "Residual distribution",
+@chart("chart-m-2-4", "Residual distribution",
        "Cells by residual, € per insured year; clipped at the 99th percentile", num="2.4",
        height=380)
 def chart_2_4(f):
@@ -459,7 +459,7 @@ def chart_2_4(f):
                               "Residual to (€)": edges[1:].round(1), "Cells": counts})
 
 
-@chart("chart-2-5", "Calibration",
+@chart("chart-m-2-5", "Calibration",
        "Mean actual and predicted in ten groups of equal insured years, by predicted rate",
        num="2.5")
 def chart_2_5(f):
@@ -486,7 +486,7 @@ def chart_2_5(f):
                               "Mean residual": (actual - pred).round(1).values})
 
 
-@chart("chart-2-6", "Bias by age band",
+@chart("chart-m-2-6", "Bias by age band",
        "Mean residual as % of the actual rate; positive means under-predicted", num="2.6")
 def chart_2_6(f):
     """2.6 Mean signed residual per age band."""
@@ -521,7 +521,7 @@ def _segments(f: dict, models) -> pd.DataFrame:
     return df.dropna(subset=[dim, f["seg_metric"]])
 
 
-@chart("chart-3-2", "Error by segment", "Selected model, current filters", num="3.2", height=560,
+@chart("chart-m-3-2", "Error by segment", "Selected model, current filters", num="3.2", height=560,
        needs=("seg_dim", "seg_metric"))
 def chart_3_2(f):
     """3.2 Chosen metric per segment for the selected model."""
@@ -553,7 +553,7 @@ def chart_3_2(f):
     return fig, out.rename(columns={dim: d.EXPLORER_DIMS[dim], "n": "Cells"})
 
 
-@chart("chart-3-3", "Best model per segment",
+@chart("chart-m-3-3", "Best model per segment",
        "Bar length is the winning model's value; gemeenten: the 25 most populous",
        num="3.3", height=560, needs=("seg_dim", "seg_metric"))
 def chart_3_3(f):
@@ -591,7 +591,7 @@ def chart_3_3(f):
                                     metric: d.METRICS[metric][0]})
 
 
-@chart("chart-3-4", "Distance to the best model",
+@chart("chart-m-3-4", "Distance to the best model",
        "0 is the best model in that segment", num="3.4", height=430,
        needs=("seg_dim", "seg_metric"))
 def chart_3_4(f):
@@ -628,7 +628,7 @@ def chart_3_4(f):
     return fig, out.rename_axis("Model").reset_index()
 
 
-@chart("chart-3-5", "Where the model is off",
+@chart("chart-m-3-5", "Where the model is off",
        "Mean residual as % of the actual rate; red is under-predicted, blue over-predicted",
        num="3.5", height=560)
 def chart_3_5(f):
@@ -679,7 +679,7 @@ def plateau(model: str) -> tuple:
     return "Curve still improving — more data may help.", False
 
 
-@chart("chart-5-1", "Learning curve",
+@chart("chart-m-5-1", "Learning curve",
        "Weighted RMSE by number of training rows; total cost rate", num="5.1", height=440)
 def chart_5_1(f):
     """5.1 Train and CV error by training size (base learners' CV for the stack)."""
@@ -716,7 +716,7 @@ def chart_5_1(f):
     return fig, out
 
 
-@chart("chart-5-3", "Generalisation gap",
+@chart("chart-m-5-3", "Generalisation gap",
        "Train and CV RMSE on all training rows; total cost rate", num="5.3", height=400)
 def chart_5_3(f):
     """5.3 Train vs CV error of every model at the full training size."""
@@ -812,7 +812,7 @@ def _beeswarm(df: pd.DataFrame, f: dict) -> go.Figure:
     return fig
 
 
-@chart("chart-6-1", "SHAP summary (beeswarm)", "Full held-out sample; one dot per instance",
+@chart("chart-m-6-1", "SHAP summary (beeswarm)", "Full held-out sample; one dot per instance",
        num="6.1", height=460)
 def chart_6_1(f):
     """6.1 Beeswarm over the full sample."""
@@ -820,7 +820,7 @@ def chart_6_1(f):
     return _beeswarm(df, f), _importance_table(df)
 
 
-@chart("chart-6-2", "Relative feature importance",
+@chart("chart-m-6-2", "Relative feature importance",
        "Population-weighted mean(|SHAP|), € per insured year", num="6.2", height=460)
 def chart_6_2(f):
     """6.2 Mean absolute SHAP per feature."""
@@ -837,7 +837,7 @@ def chart_6_2(f):
     return fig, _importance_table(df)
 
 
-@chart("chart-6-3", "Feature importance across models",
+@chart("chart-m-6-3", "Feature importance across models",
        "Mean(|SHAP|) per model, full sample; not filtered, so model classes stay comparable",
        num="6.3", height=460)
 def chart_6_3(f):
@@ -889,7 +889,7 @@ def dependence_features(f: dict) -> tuple:
     return f.get("dep_feature") or ranked[0], f.get("dep_color") or ranked[1]
 
 
-@chart("chart-6-4", "SHAP dependence", "Contribution of one feature, € per insured year",
+@chart("chart-m-6-4", "SHAP dependence", "Contribution of one feature, € per insured year",
        num="6.4", height=440, needs=("dep_feature", "dep_color"))
 def chart_6_4(f):
     """6.4 SHAP value of one feature against its value."""
@@ -944,7 +944,7 @@ def chart_6_4(f):
     return fig, table
 
 
-@chart("chart-6-5", "Segment-filtered beeswarm", "Only instances within the active filters",
+@chart("chart-m-6-5", "Segment-filtered beeswarm", "Only instances within the active filters",
        num="6.5", height=440)
 def chart_6_5(f):
     """6.5 Beeswarm over the filtered instances."""
@@ -952,7 +952,7 @@ def chart_6_5(f):
     return _beeswarm(df, f), _importance_table(df)
 
 
-@chart("chart-6-6", "What drives the prediction at each age",
+@chart("chart-m-6-6", "What drives the prediction at each age",
        "Population-weighted mean SHAP per age band; red raises the prediction, blue lowers it",
        num="6.6", height=400)
 def chart_6_6(f):
@@ -985,7 +985,7 @@ def chart_6_6(f):
 
 # Model card — the selected model against a benchmark
 
-@chart("chart-7-1", "RMSE against the benchmark by category",
+@chart("chart-m-7-1", "RMSE against the benchmark by category",
        "% difference, ten largest; blue is better than the benchmark", num="7.1", height=400,
        needs=("bench",))
 def chart_7_1(f):
@@ -1013,7 +1013,7 @@ def chart_7_1(f):
     return fig, out
 
 
-@chart("chart-7-2", "RMSE by age band", "€ per insured year, selected cost category", num="7.2",
+@chart("chart-m-7-2", "RMSE by age band", "€ per insured year, selected cost category", num="7.2",
        height=400, needs=("bench",))
 def chart_7_2(f):
     """7.2 RMSE per age band for the selected model and the benchmark."""
