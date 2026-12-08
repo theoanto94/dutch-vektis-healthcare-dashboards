@@ -1,5 +1,7 @@
 # Dutch Vektis Healthcare Dashboards
 
+![EDA dashboard overview: KPI cards, key findings and the 2011-2030 cost trajectory](docs/eda-dashboard.png)
+
 Two interactive [Plotly Dash](https://dash.plotly.com/) dashboards for exploring
 and modelling Dutch health-insurance costs, built on the
 [Vektis Open Data](https://www.vektis.nl/open-data) at the
