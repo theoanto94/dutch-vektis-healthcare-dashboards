@@ -630,4 +630,5 @@ def export_explorer(n, f, dims):
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=8050)
+    # debug stays off: its Werkzeug console would be exposed when the app is shared.
+    app.run(debug=False, port=8050)
