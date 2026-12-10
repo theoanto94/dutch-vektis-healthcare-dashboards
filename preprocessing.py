@@ -1,7 +1,7 @@
 """Build ``identifier.db`` (DuckDB) from the yearly Vektis postcode3 CSVs.
 
 Step 0 (optional) translates the Dutch Vektis headers to the English names
-used everywhere else (``TRANSLATION_MAP``). The build then loads the claims,
+used everywhere else (``vektis_schema``). The build then loads the claims,
 the CBS health CPI, the postcode and municipality lookups, drops null-gender
 rows, aggregates to 5-year age bands, deflates every cost to 2020 euros
 (``costs_*_real``) and adds the municipality and coordinates.
@@ -24,6 +24,8 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+import vektis_schema
+
 DB_PATH = "identifier.db"
 
 # The thesis panel. Overridable so a throwaway database can be built over a
@@ -40,75 +42,11 @@ _KEY_COLUMN_TYPES = {
     "postal_code_3": "VARCHAR",
 }
 
-# Raw Dutch Vektis headers -> the English names used throughout the pipeline.
-# Source names vary by year and are truncated in the 2023 file, so several
-# Dutch keys can map to one English column.
-TRANSLATION_MAP = {
-    # Demographic columns
-    'geslacht': 'gender',
-    'leeftijdsklasse': 'age_class',
-    'postcode_3': 'postal_code_3',
-    'aantal_bsn': 'number_of_insured',
-    'aantal_verzekerdejaren': 'insured_years',
+# Kept as a module attribute for callers that imported it from here; the
+# live map (including user decisions) comes from vektis_schema.
+TRANSLATION_MAP = vektis_schema.translation_map()
 
-    # Medical specialist care
-    'kosten_medisch_specialistische_zorg': 'costs_medical_specialist_care',
-    'kosten_medisch_specialistische_z': 'costs_medical_specialist_care',  # truncated in 2023
-
-    # Pharmacy
-    'kosten_farmacie': 'costs_pharmacy',
-
-    # Mental health care (GGZ)
-    'kosten_tweedelijns_ggz': 'costs_secondary_mental_health',           # 2011-2013
-    'kosten_specialistische_ggz': 'costs_specialist_mental_health',      # 2014-2021
-    'kosten_generalistische_basis_ggz': 'costs_general_basic_mental_health',  # 2014-2021
-    'kosten_langdurige_ggz': 'costs_longterm_mental_health',             # 2015-2021
-    'kosten_consulten_ggz': 'costs_mental_health_consultations',         # 2022+
-    'kosten_intramuraal_verblijf_ggz': 'costs_inpatient_mental_health',  # 2022+
-    'kosten_overige_prestaties_ggz': 'costs_other_mental_health_services',  # 2022+
-    'kosten_innovatiegelden_ggz': 'costs_mental_health_innovation',      # 2021+
-
-    # General practitioner (GP / Huisarts)
-    'kosten_huisarts_inschrijftarief': 'costs_gp_registration_fee',
-    'kosten_huisarts_consult': 'costs_gp_consultation',
-    'kosten_huisarts_mdz': 'costs_gp_multidisciplinary_care',  # 2015+
-    'kosten_huisarts_overig': 'costs_gp_other',
-
-    # Medical aids and dental
-    'kosten_hulpmiddelen': 'costs_medical_aids',
-    'kosten_mondzorg': 'costs_dental_care',
-
-    # Paramedical care
-    'kosten_paramedische_zorg_fysiotherapie': 'costs_physiotherapy',
-    'kosten_paramedische_zorg_fysioth': 'costs_physiotherapy',  # truncated in 2023
-    'kosten_paramedische_zorg_overig': 'costs_paramedical_other',
-
-    # Patient transport
-    'kosten_ziekenvervoer_zittend': 'costs_patient_transport_seated',
-    'kosten_ziekenvervoer_liggend': 'costs_patient_transport_ambulance',
-
-    # Maternity and obstetric care
-    'kosten_kraamzorg': 'costs_maternity_care',
-    'kosten_verloskundige_zorg': 'costs_obstetric_care',
-    'kosten_integrale_geboortezorg': 'costs_integrated_birth_care',  # 2021+
-
-    # Psychology and primary care
-    'kosten_eerstelijns_psychologische_zorg': 'costs_primary_psychological_care',  # 2011-2013
-    'kosten_eerstelijns_ondersteuning': 'costs_primary_care_support',
-    'kosten_eerstelijnsverblijf': 'costs_primary_care_residence',  # 2018+
-
-    # Cross-border and geriatric care
-    'kosten_grensoverschrijdende_zorg': 'costs_cross_border_care',
-    'kosten_geriatrische_revalidatiezorg': 'costs_geriatric_rehabilitation',  # 2013+
-    'kosten_geriatrische_revalidatiez': 'costs_geriatric_rehabilitation',  # truncated in 2023
-
-    # Nursing and specific patient groups
-    'kosten_verpleging_en_verzorging': 'costs_nursing_care',  # 2015+
-    'kosten_gzsp': 'costs_medical_care_specific_patients',    # 2020+
-
-    # Other costs
-    'kosten_overig': 'costs_other',
-}
+CPI_PATH = "data/cpi_price_index_health_cbs.csv"
 
 
 def build(
@@ -143,23 +81,33 @@ def build(
 
 # Step 0 – translate raw Vektis headers (Dutch -> English)
 
-def _translate_header_line(header: str) -> tuple[str, list[str]]:
+def _translate_header_line(
+    header: str, mapping: dict[str, str] | None = None,
+) -> tuple[str, list[str]]:
     """Translate one semicolon-delimited header line.
 
     Returns the translated header and a list of any source column names that
-    had no entry in ``TRANSLATION_MAP`` (left unchanged so nothing is dropped).
+    had no translation (left unchanged so nothing is dropped). *mapping*
+    defaults to the live ``vektis_schema.translation_map()``.
     """
-    fields = header.lstrip('﻿').rstrip('\r\n').split(';')
+    if mapping is None:
+        mapping = vektis_schema.translation_map()
+    fields = header.lstrip('\ufeff').rstrip('\r\n').split(';')
     translated: list[str] = []
     unknown: list[str] = []
     for field in fields:
         key = field.strip().lower()
-        if key in TRANSLATION_MAP:
-            translated.append(TRANSLATION_MAP[key])
+        if key in mapping:
+            translated.append(mapping[key])
         else:
             translated.append(field)
             if key:
                 unknown.append(field)
+    dupes = sorted({c for c in translated if translated.count(c) > 1})
+    if dupes:
+        raise ValueError(
+            f"Two source columns translate to the same name {dupes}; fix the "
+            f"mapping in {vektis_schema.TRANSLATIONS_PATH.name}.")
     return ';'.join(translated), unknown
 
 
@@ -171,12 +119,13 @@ def translate_headers(
     """Rewrite raw Vektis CSVs with English headers, non-destructively.
 
     For each file matching ``src_glob``, the first (header) line is translated
-    via ``TRANSLATION_MAP`` and a copy is written as ``<stem><suffix>.csv``
+    via ``vektis_schema.translation_map()`` and a copy is written as ``<stem><suffix>.csv``
     (e.g. ``2011_postcode3.csv`` -> ``2011_postcode3_en.csv``). Data rows are
     copied verbatim. Files whose stem already ends in ``suffix`` are skipped so
     re-running is idempotent. Returns the list of paths written.
     """
     src_paths = sorted(Path(p) for p in glob.glob(src_glob))
+    mapping = vektis_schema.translation_map()
     if not src_paths:
         print(f"No files matched {src_glob!r}; nothing to translate.")
         return []
@@ -190,7 +139,7 @@ def translate_headers(
 
         with src.open('r', encoding='utf-8') as fin:
             header = fin.readline()
-            translated, unknown = _translate_header_line(header)
+            translated, unknown = _translate_header_line(header, mapping)
             if unknown:
                 print(f"  WARNING: {src.name}: {len(unknown)} untranslated "
                       f"header(s) left as-is: {unknown}")
@@ -215,7 +164,8 @@ def _load_claims(
     """Read the claims CSVs into the ``claims`` table.
 
     DuckDB unions the matches by name, so the year-varying mental-health
-    schemas coexist.
+    schemas coexist. The mental-health roll-up is computed in
+    ``_aggregate_claims`` from whichever components are present.
     """
     globs = [claims_glob] if isinstance(claims_glob, str) else list(claims_glob)
     print(f"Loading raw claims from {', '.join(globs)}...")
@@ -227,17 +177,7 @@ def _load_claims(
             -- From the basename, so a directory with digits in it cannot
             -- hijack the year.
             CAST(substr(regexp_extract(regexp_extract(filename, '[^/]+$'), '\d+'), 1, 4)
-                 AS INTEGER) AS year,
-            COALESCE(costs_secondary_mental_health, 0)
-            + COALESCE(costs_primary_psychological_care, 0)
-            + COALESCE(costs_specialist_mental_health, 0)
-            + COALESCE(costs_general_basic_mental_health, 0)
-            + COALESCE(costs_longterm_mental_health, 0)
-            + COALESCE(costs_mental_health_innovation, 0)
-            + COALESCE(costs_mental_health_consultations, 0)
-            + COALESCE(costs_inpatient_mental_health, 0)
-            + COALESCE(costs_other_mental_health_services, 0)
-                AS costs_mental_health_total
+                 AS INTEGER) AS year
         FROM read_csv(
             {globs!r},
             delim         = ';',
@@ -252,16 +192,18 @@ def _load_claims(
 # Step 2 – CPI index (2020-rebased)
 
 def _load_cpi(con: duckdb.DuckDBPyConnection) -> None:
+    # The CBS base year may change between vintages; only ratios matter, as
+    # everything is rebased to 2020 below.
     print("Loading CPI...")
-    con.execute("""
+    con.execute(f"""
         CREATE OR REPLACE TABLE cpi AS
         WITH raw AS (
             SELECT
                 CAST("Periods" AS INTEGER) AS year,
-                CAST(replace("CPI (2015 = 100)", ',', '.') AS DOUBLE)         AS cpi_2015_base,
-                CAST(replace("Derived CPI (2015 = 100)", ',', '.') AS DOUBLE) AS derived_cpi_2015_base
+                CAST(replace("CPI", ',', '.') AS DOUBLE)         AS cpi_2015_base,
+                CAST(replace("Derived CPI", ',', '.') AS DOUBLE) AS derived_cpi_2015_base
             FROM read_csv(
-                'data/cpi_price_index_health_cbs_2011_2025.csv',
+                '{CPI_PATH}',
                 delim       = ';',
                 header      = true,
                 all_varchar = true
@@ -403,15 +345,38 @@ def _clean_claims(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("""
         DELETE FROM claims
         WHERE gender IS NULL
+           OR TRIM(gender) = ''
            OR LOWER(TRIM(gender)) = '(null)'
     """)
 
 
 # Step 6 – aggregate to 5-year age bands and apply CPI deflation
 
-def _aggregate_claims(con: duckdb.DuckDBPyConnection) -> None:
-    print("Aggregating and deflating claims...")
-    con.execute("""
+def _aggregate_sql(con: duckdb.DuckDBPyConnection) -> str:
+    """Generate the aggregation + deflation query from ``vektis_schema``.
+
+    Columns absent from every loaded file become NULL instead of failing, so
+    a throwaway build over a subset of years still has the full schema.
+    """
+    present = {r[0] for r in con.execute("DESCRIBE claims").fetchall()}
+    total = vektis_schema.MENTAL_HEALTH_TOTAL
+    mh_parts = [f"COALESCE({c}, 0)" for c in vektis_schema.mental_health_components()
+                if c in present]
+    mh_expr = " + ".join(mh_parts) if mh_parts else "0"
+    cols = vektis_schema.stored_raw_columns() + [total]
+
+    sums = []
+    for col in cols:
+        if col == total:
+            sums.append(f"ROUND(SUM({mh_expr}), 2) AS {total}")
+        elif col in present:
+            sums.append(f"ROUND(SUM({col}), 2) AS {col}")
+        else:
+            sums.append(f"CAST(NULL AS DOUBLE) AS {col}")
+    deflated = [f"ROUND(g.{col} / (c.cpi_2020_base / 100), 2) AS {col}_real" for col in cols]
+    sep = ",\n                "
+
+    return f"""
         CREATE OR REPLACE TABLE claims AS
         WITH grouped AS (
             SELECT
@@ -427,35 +392,9 @@ def _aggregate_claims(con: duckdb.DuckDBPyConnection) -> None:
                         || LPAD(CAST((TRY_CAST(TRIM(age_class::VARCHAR) AS INTEGER) // 5) * 5 + 4 AS VARCHAR), 2, '0')
                     ELSE NULL
                 END AS age_group,
-                SUM(number_of_insured)                                        AS number_of_insured,
-                ROUND(SUM(insured_years),                        2)           AS insured_years,
-                ROUND(SUM(costs_medical_specialist_care),        2)           AS costs_medical_specialist_care,
-                ROUND(SUM(costs_pharmacy),                       2)           AS costs_pharmacy,
-                ROUND(SUM(costs_gp_registration_fee),            2)           AS costs_gp_registration_fee,
-                ROUND(SUM(costs_gp_consultation),                2)           AS costs_gp_consultation,
-                ROUND(SUM(costs_gp_multidisciplinary_care),      2)           AS costs_gp_multidisciplinary_care,
-                ROUND(SUM(costs_gp_other),                       2)           AS costs_gp_other,
-                ROUND(SUM(costs_medical_aids),                   2)           AS costs_medical_aids,
-                ROUND(SUM(costs_dental_care),                    2)           AS costs_dental_care,
-                ROUND(SUM(costs_physiotherapy),                  2)           AS costs_physiotherapy,
-                ROUND(SUM(costs_paramedical_other),              2)           AS costs_paramedical_other,
-                ROUND(SUM(costs_patient_transport_seated),       2)           AS costs_patient_transport_seated,
-                ROUND(SUM(costs_patient_transport_ambulance),    2)           AS costs_patient_transport_ambulance,
-                ROUND(SUM(costs_maternity_care),                 2)           AS costs_maternity_care,
-                ROUND(SUM(costs_obstetric_care),                 2)           AS costs_obstetric_care,
-                ROUND(SUM(costs_cross_border_care),              2)           AS costs_cross_border_care,
-                ROUND(SUM(costs_primary_care_support),           2)           AS costs_primary_care_support,
-                ROUND(SUM(costs_geriatric_rehabilitation),       2)           AS costs_geriatric_rehabilitation,
-                ROUND(SUM(costs_primary_care_residence),         2)           AS costs_primary_care_residence,
-                ROUND(SUM(costs_nursing_care),                   2)           AS costs_nursing_care,
-                ROUND(SUM(costs_medical_care_specific_patients), 2)           AS costs_medical_care_specific_patients,
-                ROUND(SUM(costs_integrated_birth_care),          2)           AS costs_integrated_birth_care,
-                ROUND(SUM(costs_mental_health_innovation),       2)           AS costs_mental_health_innovation,
-                ROUND(SUM(costs_other),                          2)           AS costs_other,
-                ROUND(SUM(costs_mental_health_consultations),    2)           AS costs_mental_health_consultations,
-                ROUND(SUM(costs_inpatient_mental_health),        2)           AS costs_inpatient_mental_health,
-                ROUND(SUM(costs_other_mental_health_services),   2)           AS costs_other_mental_health_services,
-                ROUND(SUM(costs_mental_health_total),            2)           AS costs_mental_health_total
+                SUM(number_of_insured)                AS number_of_insured,
+                ROUND(SUM(insured_years), 2)          AS insured_years,
+                {sep.join(sums)}
             FROM claims
             GROUP BY gender, postal_code_3, year, age_group
         )
@@ -466,37 +405,28 @@ def _aggregate_claims(con: duckdb.DuckDBPyConnection) -> None:
             age_group,
             number_of_insured,
             insured_years,
-            ROUND(g.costs_medical_specialist_care        / (c.cpi_2020_base / 100), 2) AS costs_medical_specialist_care_real,
-            ROUND(g.costs_pharmacy                       / (c.cpi_2020_base / 100), 2) AS costs_pharmacy_real,
-            ROUND(g.costs_gp_registration_fee            / (c.cpi_2020_base / 100), 2) AS costs_gp_registration_fee_real,
-            ROUND(g.costs_gp_consultation                / (c.cpi_2020_base / 100), 2) AS costs_gp_consultation_real,
-            ROUND(g.costs_gp_multidisciplinary_care      / (c.cpi_2020_base / 100), 2) AS costs_gp_multidisciplinary_care_real,
-            ROUND(g.costs_gp_other                       / (c.cpi_2020_base / 100), 2) AS costs_gp_other_real,
-            ROUND(g.costs_medical_aids                   / (c.cpi_2020_base / 100), 2) AS costs_medical_aids_real,
-            ROUND(g.costs_dental_care                    / (c.cpi_2020_base / 100), 2) AS costs_dental_care_real,
-            ROUND(g.costs_physiotherapy                  / (c.cpi_2020_base / 100), 2) AS costs_physiotherapy_real,
-            ROUND(g.costs_paramedical_other              / (c.cpi_2020_base / 100), 2) AS costs_paramedical_other_real,
-            ROUND(g.costs_patient_transport_seated       / (c.cpi_2020_base / 100), 2) AS costs_patient_transport_seated_real,
-            ROUND(g.costs_patient_transport_ambulance    / (c.cpi_2020_base / 100), 2) AS costs_patient_transport_ambulance_real,
-            ROUND(g.costs_maternity_care                 / (c.cpi_2020_base / 100), 2) AS costs_maternity_care_real,
-            ROUND(g.costs_obstetric_care                 / (c.cpi_2020_base / 100), 2) AS costs_obstetric_care_real,
-            ROUND(g.costs_cross_border_care              / (c.cpi_2020_base / 100), 2) AS costs_cross_border_care_real,
-            ROUND(g.costs_primary_care_support           / (c.cpi_2020_base / 100), 2) AS costs_primary_care_support_real,
-            ROUND(g.costs_geriatric_rehabilitation       / (c.cpi_2020_base / 100), 2) AS costs_geriatric_rehabilitation_real,
-            ROUND(g.costs_primary_care_residence         / (c.cpi_2020_base / 100), 2) AS costs_primary_care_residence_real,
-            ROUND(g.costs_nursing_care                   / (c.cpi_2020_base / 100), 2) AS costs_nursing_care_real,
-            ROUND(g.costs_medical_care_specific_patients / (c.cpi_2020_base / 100), 2) AS costs_medical_care_specific_patients_real,
-            ROUND(g.costs_integrated_birth_care          / (c.cpi_2020_base / 100), 2) AS costs_integrated_birth_care_real,
-            ROUND(g.costs_mental_health_innovation       / (c.cpi_2020_base / 100), 2) AS costs_mental_health_innovation_real,
-            ROUND(g.costs_other                          / (c.cpi_2020_base / 100), 2) AS costs_other_real,
-            ROUND(g.costs_mental_health_consultations    / (c.cpi_2020_base / 100), 2) AS costs_mental_health_consultations_real,
-            ROUND(g.costs_inpatient_mental_health        / (c.cpi_2020_base / 100), 2) AS costs_inpatient_mental_health_real,
-            ROUND(g.costs_other_mental_health_services   / (c.cpi_2020_base / 100), 2) AS costs_other_mental_health_services_real,
-            ROUND(g.costs_mental_health_total            / (c.cpi_2020_base / 100), 2) AS costs_mental_health_total_real
+            {sep.join(deflated)}
         FROM grouped g
         JOIN cpi c ON g.year = c.year
         ORDER BY g.year, g.postal_code_3, g.gender, g.age_group
-    """)
+    """
+
+
+def _check_cpi_coverage(con: duckdb.DuckDBPyConnection) -> None:
+    """Fail loudly rather than let the inner CPI join drop a claims year."""
+    missing = [r[0] for r in con.execute(
+        "SELECT DISTINCT year FROM claims WHERE year NOT IN (SELECT year FROM cpi) ORDER BY 1"
+    ).fetchall()]
+    if missing:
+        raise SystemExit(
+            f"No CPI for claims year(s) {missing} in {CPI_PATH}. Run "
+            "`uv run python fetch_vektis.py --cpi` (or the pipeline) to refresh it from CBS.")
+
+
+def _aggregate_claims(con: duckdb.DuckDBPyConnection) -> None:
+    print("Aggregating and deflating claims...")
+    _check_cpi_coverage(con)
+    con.execute(_aggregate_sql(con))
 
 
 # Step 7 – enrich claims with gementee, gementee_code, and coordinates

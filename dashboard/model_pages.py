@@ -55,7 +55,11 @@ SELECTORS = {
     "bench": ("bench-store", "linear"),
 }
 
-FOOTER = ("Models trained on 2011–2020, tested on 2021–2023. Cost rates in constant 2020 euros "
+# From the artifacts, not the config: see model_data._artifact_test_years.
+TRAIN_SPAN = config.year_span(d.TRAIN_YEARS)
+TEST_SPAN = config.year_span(d.TEST_YEARS)
+
+FOOTER = (f"Models trained on {TRAIN_SPAN}, tested on {TEST_SPAN}. Cost rates in constant 2020 euros "
           "per insured year, weighted by insured years. Source: Vektis · CBS.")
 
 
@@ -109,9 +113,13 @@ def filter_bar() -> html.Div:
 
 ABOUT = [
     ("Task", "Predict the real cost rate (constant 2020 euros per insured year) of every "
-             "postcode area × age band × gender × year cell, for total cost and 23 categories."),
-    ("Split", "Models are trained and tuned on 2011–2020 only, with K-fold cross-validation. "
-              "2021–2023 is a temporal hold-out, so every test figure is a forecast."),
+             f"postcode area × age band × gender × year cell, for total cost and "
+             f"{len(config.COST_COLUMNS)} categories."),
+    ("Split", f"Models are trained and tuned on {TRAIN_SPAN} only, with K-fold cross-validation. "
+              f"{TEST_SPAN} is a temporal hold-out, so every test figure is a forecast. "
+              f"Each retraining holds out the latest {config.TEST_WINDOW} Vektis years"
+              + (f" (now {config.year_span(config.TEST_YEARS)}; these models predate "
+                 "that, rerun pipeline.py to retrain)." if d.STALE else ".")),
     ("Weighting", "All metrics weight cells by insured years."),
     ("R², RMSE, MAE", "Share of variance explained, and the error in euros; RMSE penalises large "
                       "errors more."),
@@ -228,7 +236,7 @@ def page_model(f: dict, sel: dict) -> list:
             className="inline-control"),
         html.Div(id="model-tiles"),
         row((graph_card("chart-m-7-1"), 6), (graph_card("chart-m-7-2"), 6)),
-        row((panel("Configuration", "Chosen by grid search with K-fold CV on 2011–2020",
+        row((panel("Configuration", f"Chosen by grid search with K-fold CV on {TRAIN_SPAN}",
                    html.Div(id="table-7-3"), num="7.3"), 4),
             (panel("Metrics per cost category", "Full test set; rank among all models by RMSE",
                    html.Div(id="table-7-4"), num="7.4"), 8)),
@@ -546,11 +554,11 @@ def model_tiles(f):
     tiles = [tile("Family", d.TIERS[f["model"]], "Ridge on base learners" if
                   f["model"] == d.STACK_KEY else f"{p.get('n_candidates', 0)} candidates tuned")]
     tiles.append(tile("CV RMSE", fmt_eur(cv) if cv else "—",
-                      "total cost, 2011–2020 folds" if cv else "not recorded for this model"))
+                      f"total cost, {TRAIN_SPAN} folds" if cv else "not recorded for this model"))
     if f["model"] in ov.index:
         r = ov.loc[f["model"]]
         tiles.append(tile("Test RMSE", fmt_eur(r["rmse"]),
-                          f"total cost, 2021–2023 · {rank_of(ov, f['model'], 'rmse')}"))
+                          f"total cost, {TEST_SPAN} · {rank_of(ov, f['model'], 'rmse')}"))
         tiles.append(tile("Test R²", f"{r['r2']:.3f}",
                           f"total cost · {rank_of(ov, f['model'], 'r2')}"))
     if not tm.empty:

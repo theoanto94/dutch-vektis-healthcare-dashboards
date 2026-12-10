@@ -1,8 +1,9 @@
 """Phase 2 — predictive modeling & validation (RQ2).
 
 A four-tier model system predicting real cost rates at the
-postcode3 x age_group x gender x year grain, trained on 2011-2020 and
-evaluated once on the held-out 2021-2023.
+postcode3 x age_group x gender x year grain, trained on every year before the
+last three and evaluated once on those held-out years (config.TEST_YEARS;
+2011-2020 / 2021-2023 with the thesis data).
 """
 
 import warnings

@@ -6,7 +6,7 @@ no row is predicted by a model that trained on it, the meta-learner sees no
 leakage.
 
 At test time the base learners are the full-train artifacts from train.py, and
-their 2021-2023 predictions feed the fitted meta-learner.
+their test-year predictions feed the fitted meta-learner.
 """
 
 from __future__ import annotations

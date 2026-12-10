@@ -29,10 +29,10 @@ TREATMENTS: tuple[str, ...] = ("base", "no_covid")
 # 2021 is still below the 2019 level.
 COVID_TARGET_YEARS: tuple[int, ...] = (2020, 2021)
 
-TRAIN_START_TARGET_YEAR: int = 2012   # the 2011 -> 2012 transition
+TRAIN_START_TARGET_YEAR: int = base.FIRST_YEAR + 1   # the first transition
 
-# Mirrors the Phase 2 split (train 2011-2020, test 2021-2023).
-TRAIN_END: int = 2020
+# Mirrors the Phase 2 split, which rolls with the newest Vektis year.
+TRAIN_END: int = base.TRAIN_YEARS.stop - 1
 
 
 def train_target_years(treatment: str, train_end: int = TRAIN_END) -> tuple[int, ...]:
@@ -52,15 +52,16 @@ def train_target_years(treatment: str, train_end: int = TRAIN_END) -> tuple[int,
 
 # Both protocols are recursive: predictions feed the next year's lag.
 
-# A — the structural mirror. Base treatment only, seeded from actual 2020
-# rates, scoring the same hold-out the Phase 2 pipeline uses.
-MIRROR_EVAL_YEARS: tuple[int, ...] = (2021, 2022, 2023)
-MIRROR_SEED_YEAR: int = 2020
+# A — the structural mirror. Base treatment only, seeded from the actual
+# rates of the last training year, scoring the Phase 2 hold-out.
+MIRROR_EVAL_YEARS: tuple[int, ...] = tuple(base.TEST_YEARS)
+MIRROR_SEED_YEAR: int = TRAIN_END
 
 # B — the head-to-head that selects the winner. Same years, same seed, so
-# only the training set differs. 2021 is excluded from scoring.
-H2H_EVAL_YEARS: tuple[int, ...] = (2022, 2023)
-H2H_SEED_YEAR: int = 2021
+# only the training set differs. It seeds from the first test year (with the
+# thesis split: 2021, which is excluded from scoring).
+H2H_EVAL_YEARS: tuple[int, ...] = tuple(base.TEST_YEARS)[1:]
+H2H_SEED_YEAR: int = base.TEST_YEARS.start
 
 # An entity must be fully observed across this window to be scored. One fixed
 # window for the whole suite, so every protocol scores identical rows and no
@@ -69,20 +70,24 @@ EVAL_HISTORY_YEARS: tuple[int, ...] = tuple(
     range(MIRROR_SEED_YEAR, max(MIRROR_EVAL_YEARS) + 1)
 )
 
-FORECAST_YEARS: range = range(2024, 2031)
-FORECAST_BASE_YEAR: int = 2023
+# The projection always runs to PROJECTION_END, from the newest actual year.
+PROJECTION_END: int = 2030
+FORECAST_BASE_YEAR: int = base.LAST_YEAR
+FORECAST_YEARS: range = range(FORECAST_BASE_YEAR + 1, PROJECTION_END + 1)
+if not FORECAST_YEARS:
+    raise ValueError(f"Actuals reach {FORECAST_BASE_YEAR}; nothing left to project "
+                     f"to {PROJECTION_END}. Raise PROJECTION_END.")
 
-# Exposure path of each 2023 cell (see population.py). The deployed
+# Exposure path of each base-year cell (see population.py). The deployed
 # projection grows every (age band x gender) by its own CBS kernprognose
 # factor, so the age mix ages as CBS projects.
 EXPOSURE_SCENARIO: str = "cbs_age_sex"
 
-# Realized 2011-2023 CAGR of the national real rate, reported beside the
-# projected CAGR as a plausibility check — never a gating rule. Part of it is
-# coverage, not growth: on the categories present in every year it is +1.23%
-# (modeling.coverage_audit, artifacts/coverage/growth.json).
-REALIZED_CAGR: float = 0.0210
-REALIZED_CAGR_FIXED_BASKET: float = 0.0123
+# The realized CAGR of the national real rate is reported beside the projected
+# CAGR as a plausibility check — never a gating rule. forecast.py computes it
+# from the panel; part of it is coverage, not growth, so the fixed-basket rate
+# from modeling.coverage_audit (artifacts/coverage/growth.json) is shown too.
+# With the thesis data (2011-2023) these were +2.10% and +1.23%.
 
 # Pinned rather than taken from the leaderboard. The accuracy leader
 # (LightGBM/no_covid, RMSE €453) saturates under recursion — trees cannot
@@ -125,5 +130,5 @@ def prediction_path(protocol: str, treatment: str, model_key: str):
 
 
 def final_model_path(model_key: str, treatment: str):
-    """Path of the refit-through-2023 estimator used for the projection."""
+    """Path of the estimator refit through the base year, used for the projection."""
     return T_MODELS_DIR / f"final_{model_key}__{treatment}.joblib"

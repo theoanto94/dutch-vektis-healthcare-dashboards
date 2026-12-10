@@ -119,7 +119,7 @@ def about() -> list:
                       "regions, ages or years weight by insured years."),
         ("Real euros", "All amounts are in constant 2020 euros, deflated with the CBS health "
                        "price index (060000)."),
-        ("Total cost", "The sum of 23 care categories. The four mental-health components "
+        ("Total cost", f"The sum of {len(d.COST_COLUMNS)} care categories. The four mental-health components "
                        "reported after 2021 are already inside the mental-health total and are "
                        "not added again."),
         ("Headline year", "Single-year figures report the last actual year in the selected "

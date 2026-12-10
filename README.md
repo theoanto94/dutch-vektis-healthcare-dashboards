@@ -7,7 +7,7 @@
 One interactive [Plotly Dash](https://dash.plotly.com/) dashboard for exploring
 and modelling Dutch health-insurance costs, built on the
 [Vektis Open Data](https://www.vektis.nl/open-data) at the
-**3-digit postal code × age band × gender × year** level (2011–2023, 23 care
+**3-digit postal code × age band × gender × year** level (2011 to the newest published year, currently 2024; 23 care
 categories, costs deflated to 2020 euros). Run it with
 `uv run python app.py` (port 8050). The sidebar has two sections, each with its
 own filter bar:
@@ -18,7 +18,8 @@ own filter bar:
 | **Models** | `/models/...` | Compare 9 models plus a stacked ensemble: metrics, prediction diagnostics, segmented performance, learning curves, **SHAP** feature attributions, model card. |
 
 Behind them sits a complete, reproducible pipeline: DuckDB database build,
-model tuning/training/stacking, TreeSHAP, and a lag-based 2024–2030 projection.
+model tuning/training/stacking, TreeSHAP, and a lag-based projection to 2030. One command (`pipeline.py`) fetches any
+new Vektis year and rebuilds everything.
 
 > This project grew out of a Master's thesis on healthcare cost analysis and
 > prediction with machine learning. The thesis repository
@@ -37,7 +38,8 @@ model tuning/training/stacking, TreeSHAP, and a lag-based 2024–2030 projection
 - **Gemeente profile** – one municipality against the national picture.
 - **Data explorer** – aggregate the filtered panel your way and export it.
 - Global filters (years, gender, age group, care category, gemeente) apply
-  across all views. Projected years (2024–2030) are drawn distinctly.
+  across all views. Projected years (after the newest actual year, up to 2030) are drawn
+  distinctly.
 
 ### Models section
 - **Model comparison** – R², RMSE, MAE, MAPE with bootstrap uncertainty, plus
@@ -57,10 +59,12 @@ a "fair" linear baseline) · Random Forest, GBM, XGBoost · LightGBM, CatBoost �
 a **stacked ensemble** (XGBoost + LightGBM + CatBoost + Random Forest, Ridge
 meta-learner on out-of-fold predictions).
 
-Models are trained on **2011–2020** and evaluated once on the held-out
-**2021–2023** (a temporal hold-out; all cross-validation stays inside the
-training years). The target is the real cost rate per insured-year across 24
-targets (total + 23 categories).
+The split rolls with the data: models are evaluated once on the **three most
+recent Vektis years** and trained on every year before them (a temporal
+hold-out; all cross-validation stays inside the training years). With data
+through 2024 that is train **2011–2021**, test **2022–2024**; the thesis used
+2011–2020 / 2021–2023. The target is the real cost rate per insured-year
+across 24 targets (total + 23 categories).
 
 ## Quick start
 
@@ -77,52 +81,71 @@ cd dutch-vektis-healthcare-dashboards
 uv sync
 ```
 
-### 2. Get the Vektis data
-The 13 yearly claims files (~20 MB each) are **not stored in this repository**.
+### 2. Fetch the data and build everything
+```bash
+uv run python pipeline.py                 # full run; model training takes hours
+uv run python pipeline.py --skip-models   # data + projection only (minutes), reuses trained models
+```
+The pipeline:
+
+1. **Fetches** the yearly *postcode3* files from
+   <https://www.vektis.nl/open-data>: all of them on a fresh clone, then only
+   years that are new or that Vektis re-published as a corrected `_versieN`.
+   They are saved as `data/<year>_postcode3.csv` (untracked; what was fetched
+   is recorded in `data/vektis_manifest.json`). If the CBS health CPI in
+   `data/cpi_price_index_health_cbs.csv` doesn't cover a year yet, it is
+   refreshed from CBS StatLine.
+2. **Checks every header** against the translation map in `vektis_schema.py`.
+   When Vektis adds or renames a column, it asks you (in the terminal) whether
+   the column is a renamed existing one, a new cost category, a new
+   mental-health component, or should be ignored. The answer is saved in
+   `data/column_translations.json` (commit it), so each column is asked
+   once. Without a terminal, for example in CI, the run stops and lists the
+   columns instead.
+3. **Builds** `identifier.db`. It translates the Dutch headers
+   non-destructively to `*_postcode3_en.csv`, deflates to 2020 euros, and adds
+   municipalities.
+4. **Trains the models** for the Models section (`modeling.run_all`,
+   bootstrap CIs, per-year metrics, SHAP). `--skip-models` leaves
+   `artifacts/` as it is.
+5. **Projects to 2030** from the newest actual year
+   (`modeling.temporal.run_all`).
+
+Rerunning with nothing new on the Vektis site says *already up to date* and
+stops; after a failure it resumes at the failed stage. `--offline` skips the
+download and uses what is in `data/`, and `--force` reruns every stage. **Stop
+the dashboard first** (DuckDB write lock). `uv run python fetch_vektis.py
+--dry-run` lists what Vektis offers without downloading.
+
 The small lookup files (CPI index, postcode lookup, gemeente codes, GeoJSON,
 CBS population extract) are included in `data/`.
-
-1. Download the *postcode3* CSV for each year 2011–2023 from
-   <https://www.vektis.nl/open-data>.
-2. Save them in `data/` as `<year>_postcode3.csv` (e.g. `2019_postcode3.csv`).
-3. Build the database. This translates the Dutch headers to English
-   (non-destructively, originals are untouched) and creates `identifier.db`:
-
-```bash
-uv run python preprocessing.py build-from 'data/*_postcode3.csv'
-```
-
-If you already have English-header files named `<year>_postcode3_en.csv`, run
-`uv run python preprocessing.py` instead. The build takes a few minutes.
 
 ### 3. Run the dashboard
 ```bash
 uv run python app.py        # http://127.0.0.1:8050
 ```
 
-### 4. (Optional) Train the models for the Models section
+### 4. Running stages by hand
+`pipeline.py` runs these for you; they still work on their own:
 ```bash
+uv run python preprocessing.py build-from 'data/*_postcode3.csv'   # translate + build the DB
 uv run python -m modeling.run_all        # tune -> train -> stack -> evaluate   (hours)
 uv run python -m modeling.shap_compute   # TreeSHAP matrices for the SHAP page
+uv run python -m modeling.temporal.run_all   # experiments + projection to 2030
 ```
-Then open the **Models** section of the dashboard (`/models`).
 Tuned parameters are cached, so stages can be re-run individually
 (`modeling.tune`, `modeling.train`, `modeling.tier4_stacking`,
 `modeling.evaluate`); each accepts model keys to work on a subset, e.g.
 `uv run python -m modeling.train ridge_ag`. The Models section **only reads
-`artifacts/`; it never trains**, so its pages stay empty until the pipeline has
-run.
+`artifacts/`; it never trains**, so its pages stay empty until the models have
+been trained.
 
-### 5. (Optional) 2024–2030 projection
-```bash
-uv run python -m modeling.temporal.run_all
-```
-Runs lag-based forecasting experiments (persistence, Ridge, LightGBM, XGBoost,
-with and without the COVID years), refits the deployed configuration and
-projects 2024–2030, growing each cell's exposure by CBS age × sex population
-forecasts. It writes `claims_forecast` and a `claims_extended` view into
-`identifier.db`; the EDA dashboard then picks the projected years up
-automatically. **Stop the dashboard first** (DuckDB write lock).
+The projection runs lag-based forecasting experiments (persistence, Ridge,
+LightGBM, XGBoost, with and without the COVID years), refits the deployed
+configuration through the newest actual year and projects every year up to
+2030, growing each cell's exposure by CBS age × sex population forecasts. It
+writes `claims_forecast` and a `claims_extended` view into `identifier.db`;
+the dashboard picks the projected years up automatically.
 
 ## Conventions that matter
 - Every cost rate uses `insured_years` (persons weighted by enrolled fraction
@@ -138,12 +161,16 @@ automatically. **Stop the dashboard first** (DuckDB write lock).
 app.py                    the dashboard (port 8050): Explore pages + hosts the Models section
 dashboard/                data access, theme, charts, layout shell; model_pages.py = Models section
 assets/                   dashboard stylesheet
+pipeline.py               one command: fetch -> header check -> build -> models -> projection
+fetch_vektis.py           Vektis discovery/download, unknown-column prompt, CBS CPI refresh
+vektis_schema.py          Dutch -> English headers and cost categories (one source of truth)
 preprocessing.py          header translation + DuckDB build
 eda_analysis.py           Marimo exploration notebook
 modeling/                 config, encoders, tiers 1-4, tuning, evaluation, SHAP,
                           bootstrap CIs, audits
-modeling/temporal/        2024-2030 projection track
-data/                     lookups + CBS extract (yearly Vektis files go here, untracked)
+modeling/temporal/        projection track (newest actual year -> 2030)
+data/                     lookups, CBS extracts, column_translations.json
+                          (yearly Vektis files are downloaded here, untracked)
 tests/                    pytest suite (synthetic data)
 ```
 
@@ -153,21 +180,21 @@ uv run pytest             # synthetic data, no database needed
 uv run ruff check .       # rule set pinned in pyproject.toml
 ```
 
-## Adding a newer Vektis year
-Download the new postcode3 CSV, save it as `data/<year>_postcode3.csv`, run
-`uv run python preprocessing.py translate 'data/*_postcode3.csv'` and read the
-warnings: unknown columns are left as-is, never dropped, and need an entry in
-`TRANSLATION_MAP` (and `COST_CATEGORIES` for a new cost category). The CPI file
-in `data/` must also cover the new year. Rebuild the database afterwards.
+## When Vektis publishes a new year
+Run `uv run python pipeline.py`. Every year range follows from the files in
+`data/`: the test window (last three years), the temporal experiments, and
+the projection base year. Nothing needs editing. Only the projection end
+(2030, `PROJECTION_END` in `modeling/temporal/config.py`) is fixed.
 
 ## Troubleshooting
 | Symptom | Fix |
 |---|---|
 | `Library not loaded: @rpath/libomp.dylib` | `brew install libomp` |
 | `Could not set lock on file "identifier.db"` | Another dashboard or notebook holds the database; stop it. |
-| Models section pages are empty | `artifacts/` is missing; run `modeling.run_all` (and `modeling.shap_compute`). |
+| Models section pages are empty | `artifacts/` is missing; run `uv run python pipeline.py` without `--skip-models`. |
+| Pipeline stops listing untranslated Vektis columns | It ran without a terminal; run it interactively once to answer, or edit `data/column_translations.json`. |
 | Choropleth cannot load GeoJSON | `data/gemeente_2023.geojson` is missing; it is downloaded from cartomap on first run if the network is available. |
-| EDA dashboard stops at 2023 | The projection has not been run (step 5). |
+| EDA dashboard stops at the newest actual year | The projection has not been run; run `uv run python pipeline.py`. |
 | Old numbers after a rebuild | Results are cached; restart the app. |
 
 ## Data sources and credits

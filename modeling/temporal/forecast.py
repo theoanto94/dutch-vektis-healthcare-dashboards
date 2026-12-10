@@ -1,16 +1,17 @@
-"""Recursive 2024-2030 projection and the DuckDB objects the dashboard reads.
+"""Recursive projection to 2030 and the DuckDB objects the dashboard reads.
 
-Refits the deployed config (pinned in config.py, with the reasoning there) on
-every transition through 2023, then rolls forward year by year from the 2023
-actuals — each year's predicted total rate becomes the next year's lag.
+The base year is the newest actual year (``FORECAST_BASE_YEAR``, 2023 with
+the thesis data). Refits the deployed config (pinned in config.py, with the
+reasoning there) on every transition through the base year, then rolls
+forward year by year from the base-year actuals — each year's predicted total rate becomes the next year's lag.
 Exposure follows the CBS age x sex population forecast (population.py), so
 the age mix ages; rates are clipped at zero.
 
 Only the total rate is modelled. Per-category costs on projected rows are
-allocated by each cell's 2023 shares, so composition is held constant and the
+allocated by each cell's base-year shares, so composition is held constant and the
 dashboard's "Total" reproduces the modelled total exactly.
 
-Writes claims_forecast (one row per 2023 cell x forecast year, mirroring the
+Writes claims_forecast (one row per base-year cell x forecast year, mirroring the
 claims column set with NULLs where the forecast produces nothing) and the
 claims_extended view over both, flagged by is_projected.
 
@@ -41,7 +42,7 @@ from .data import (
 from .experiments import _Persistence, fit
 from .population import exposure_factor
 
-# Copied unchanged from each cell's 2023 row.
+# Copied unchanged from each cell's base-year row.
 _CARRIED = ["gender", "postal_code_3", "age_group",
             "gementee", "gementee_code", "latitude", "longitude"]
 
@@ -55,7 +56,7 @@ def load_winner() -> tuple[str, str] | None:
 
 
 def refit(model_key: str, treatment: str):
-    """Refit on all transitions through 2023 -> (estimator, lat_med, lon_med).
+    """Refit on all transitions through the base year -> (estimator, lat_med, lon_med).
 
     Persistence needs no fit, so nothing is persisted for it.
     """
@@ -75,31 +76,32 @@ def refit(model_key: str, treatment: str):
 
 def build_forecast(estimator, lat_med: float, lon_med: float,
                    scenario: str = tcfg.EXPOSURE_SCENARIO) -> pd.DataFrame:
-    """Roll the refit winner forward through 2024-2030 under an exposure *scenario*.
+    """Roll the refit winner forward to 2030 under an exposure *scenario*.
 
-    Every 2023 row is a base cell — with a single t-1 lag the seed is 2023
-    itself, so nothing drops out for incomplete history. Each cell's 2023
+    Every base-year row is a base cell — with a single t-1 lag the seed is the
+    base year itself, so nothing drops out for incomplete history. Each cell's
     insured_years and number_of_insured are multiplied by its scenario factor
-    (population.exposure_factor); every other input is carried from 2023,
+    (population.exposure_factor); every other input is carried from the base year,
     ``year`` is set to the forecast year and the lag is last year's prediction.
     """
     panel = build_panel()
     base_rows = panel[panel["year"] == tcfg.FORECAST_BASE_YEAR].copy()
     ent = entity_index(base_rows)
     history = rates_for_year(panel, tcfg.FORECAST_BASE_YEAR).reindex(ent)
-    assert not history.isnull().any(), "Missing 2023 seed rates"
-    print(f"Forecast base: {len(base_rows):,} 2023 cells, exposure scenario {scenario!r}")
+    assert not history.isnull().any(), "Missing base-year seed rates"
+    print(f"Forecast base: {len(base_rows):,} {tcfg.FORECAST_BASE_YEAR} cells, "
+          f"exposure scenario {scenario!r}")
 
-    iy_2023 = base_rows[base.WEIGHT_COLUMN].to_numpy(dtype=float)
-    n_ins_2023 = base_rows["number_of_insured"].to_numpy(dtype=float)
+    iy_base = base_rows[base.WEIGHT_COLUMN].to_numpy(dtype=float)
+    n_ins_base = base_rows["number_of_insured"].to_numpy(dtype=float)
 
     out: list[pd.DataFrame] = []
     for h in tcfg.FORECAST_YEARS:
         factor = exposure_factor(base_rows, h, scenario)
         work = base_rows.copy()
         work["year"] = h
-        work["insured_years"] = iy_2023 * factor
-        work["number_of_insured"] = np.round(n_ins_2023 * factor)
+        work["insured_years"] = iy_base * factor
+        work["number_of_insured"] = np.round(n_ins_base * factor)
         work[tcfg.LAG_COL] = history.reindex(ent).to_numpy()
 
         X_h = prepare_X(work, lat_med, lon_med)
@@ -120,29 +122,32 @@ def build_forecast(estimator, lat_med: float, lon_med: float,
 
 
 def allocate_categories(fc: pd.DataFrame) -> pd.DataFrame:
-    """Split each projected total into the 23 categories by 2023 shares.
+    """Split each projected total into the cost categories by base-year shares.
 
-    Cells whose 2023 total is zero or missing take the national shares. Shares
+    Cells whose base-year total is zero or missing take the national shares. Shares
     sum to one, so sum(costs_<c>_real) == rate_total * insured_years per row.
     """
     panel = build_panel()
-    rows_2023 = panel[panel["year"] == tcfg.FORECAST_BASE_YEAR]
-    costs_2023 = rows_2023[base.COST_COLUMNS].to_numpy(dtype=float)
-    totals = costs_2023.sum(axis=1)
+    rows_base = panel[panel["year"] == tcfg.FORECAST_BASE_YEAR]
+    # Negative cells are one-off corrections/refunds in the Vektis data (e.g. in
+    # 2024); carried as shares they would repeat every projected year, so they
+    # count as zero. Shares still sum to one, so totals are unaffected.
+    costs_base = np.clip(rows_base[base.COST_COLUMNS].to_numpy(dtype=float), 0.0, None)
+    totals = costs_base.sum(axis=1)
 
-    national = costs_2023.sum(axis=0) / totals.sum()
+    national = costs_base.sum(axis=0) / totals.sum()
     with np.errstate(invalid="ignore", divide="ignore"):
-        shares = costs_2023 / totals[:, None]
+        shares = costs_base / totals[:, None]
     degenerate = ~np.isfinite(shares).all(axis=1) | (totals <= 0)
     shares[degenerate] = national
     n_fallback = int(degenerate.sum())
     if n_fallback:
-        print(f"  category shares: {n_fallback:,} cells fell back to national 2023 shares")
+        print(f"  category shares: {n_fallback:,} cells fell back to national base-year shares")
     share_df = pd.DataFrame(shares, columns=base.COST_COLUMNS,
-                            index=entity_index(rows_2023))
+                            index=entity_index(rows_base))
 
     cell_shares = share_df.reindex(entity_index(fc)).to_numpy()
-    assert np.isfinite(cell_shares).all(), "Unmatched forecast cell in 2023 shares"
+    assert np.isfinite(cell_shares).all(), "Unmatched forecast cell in base-year shares"
     total_costs = (fc["rate_total"] * fc["insured_years"]).to_numpy()
 
     fc = fc.copy()
@@ -150,16 +155,36 @@ def allocate_categories(fc: pd.DataFrame) -> pd.DataFrame:
     return fc
 
 
+def _national_rate(panel: pd.DataFrame, year: int) -> float:
+    rows = panel[panel["year"] == year]
+    return float(np.average(rows["rate_total"], weights=rows[base.WEIGHT_COLUMN]))
+
+
 def projected_cagr(fc: pd.DataFrame) -> float:
-    """Compound annual growth from the actual 2023 rate to the projected 2030."""
-    panel = build_panel()
-    rows_2023 = panel[panel["year"] == tcfg.FORECAST_BASE_YEAR]
-    rate_2023 = float(np.average(rows_2023["rate_total"],
-                                 weights=rows_2023[base.WEIGHT_COLUMN]))
+    """Compound annual growth from the actual base-year rate to the projected 2030."""
+    rate_base = _national_rate(build_panel(), tcfg.FORECAST_BASE_YEAR)
     last_year = max(tcfg.FORECAST_YEARS)
     last = fc[fc["year"] == last_year]
     rate_last = float(np.average(last["rate_total"], weights=last["insured_years"]))
-    return (rate_last / rate_2023) ** (1.0 / (last_year - tcfg.FORECAST_BASE_YEAR)) - 1.0
+    return (rate_last / rate_base) ** (1.0 / (last_year - tcfg.FORECAST_BASE_YEAR)) - 1.0
+
+
+def realized_cagr() -> float:
+    """Compound annual growth of the actual national rate, first to base year."""
+    panel = build_panel()
+    first, last = int(panel["year"].min()), tcfg.FORECAST_BASE_YEAR
+    return (_national_rate(panel, last) / _national_rate(panel, first)) ** (1.0 / (last - first)) - 1.0
+
+
+def realized_cagr_fixed_basket() -> float | None:
+    """Fixed-basket CAGR from modeling.coverage_audit, if it ran on this panel."""
+    path = base.ARTIFACTS / "coverage" / "growth.json"
+    if not path.exists():
+        return None
+    growth = json.loads(path.read_text())
+    if growth.get("standard_year") != tcfg.FORECAST_BASE_YEAR:
+        return None  # stale: audited a different year range
+    return float(growth["baskets"]["fixed_basket"]["crude_cagr"])
 
 
 def _paths(fc: pd.DataFrame) -> dict:
@@ -177,18 +202,21 @@ def _paths(fc: pd.DataFrame) -> dict:
 
 def summarize(fc: pd.DataFrame, model_key: str, treatment: str) -> dict:
     """The deployed national paths and the CAGR diagnostic."""
-    cagr = projected_cagr(fc)
-    print(f"\nProjected 2023-2030 CAGR: {cagr:+.2%}; realized 2011-2023: "
-          f"{tcfg.REALIZED_CAGR:+.2%} (fixed basket {tcfg.REALIZED_CAGR_FIXED_BASKET:+.2%}) "
+    cagr, real, fixed = projected_cagr(fc), realized_cagr(), realized_cagr_fixed_basket()
+    first = int(build_panel()["year"].min())
+    fixed_txt = f" (fixed basket {fixed:+.2%})" if fixed is not None else ""
+    print(f"\nProjected {tcfg.FORECAST_BASE_YEAR}-{max(tcfg.FORECAST_YEARS)} CAGR: "
+          f"{cagr:+.2%}; realized {first}-{tcfg.FORECAST_BASE_YEAR}: {real:+.2%}{fixed_txt} "
           "— reported diagnostic, not a selection rule")
     return {
         "model": model_key,
         "treatment": treatment,
         "exposure_scenario": tcfg.EXPOSURE_SCENARIO,
+        "base_year": tcfg.FORECAST_BASE_YEAR,
         **_paths(fc),
-        "projected_cagr_2023_2030": round(float(cagr), 5),
-        "realized_cagr_2011_2023": tcfg.REALIZED_CAGR,
-        "realized_cagr_2011_2023_fixed_basket": tcfg.REALIZED_CAGR_FIXED_BASKET,
+        "projected_cagr": round(float(cagr), 5),
+        "realized_cagr": round(float(real), 5),
+        "realized_cagr_fixed_basket": None if fixed is None else round(fixed, 5),
     }
 
 
@@ -247,7 +275,7 @@ def write_db(fc: pd.DataFrame) -> None:
 
 
 def main(model_key: str | None = None, treatment: str | None = None) -> None:
-    """Refit the deployed config, project 2024-2030, allocate, write the DB."""
+    """Refit the deployed config, project to 2030, allocate, write the DB."""
     if model_key is None:
         model_key, treatment = tcfg.DEPLOYED_MODEL, tcfg.DEPLOYED_TREATMENT
     print(f"Projection config: {model_key} / {treatment} (deployed)")

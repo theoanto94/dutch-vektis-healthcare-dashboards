@@ -70,10 +70,10 @@ def _(con):
             WITH raw AS (
                 SELECT
                     CAST("Periods" AS INTEGER) AS year,
-                    CAST(replace("CPI (2015 = 100)", ',', '.') AS DOUBLE)         AS cpi_2015_base,
-                    CAST(replace("Derived CPI (2015 = 100)", ',', '.') AS DOUBLE) AS derived_cpi_2015_base
+                    CAST(replace("CPI", ',', '.') AS DOUBLE)         AS cpi_2015_base,
+                    CAST(replace("Derived CPI", ',', '.') AS DOUBLE) AS derived_cpi_2015_base
                 FROM read_csv(
-                    'data/cpi_price_index_health_cbs_2011_2025.csv',
+                    'data/cpi_price_index_health_cbs.csv',
                     delim       = ';',
                     header      = true,
                     all_varchar = true

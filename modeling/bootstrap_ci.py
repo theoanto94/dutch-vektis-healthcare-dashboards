@@ -135,7 +135,7 @@ def main() -> None:
         "models": bootstrap_metrics(y, w, p, baseline=BASELINE),
         "by_year": {},
     }
-    print("pooled 2021-2023")
+    print(f"pooled {config.year_span(config.TEST_YEARS)}")
     _print_table(out["models"], BASELINE)
 
     years = ref["year"].to_numpy()

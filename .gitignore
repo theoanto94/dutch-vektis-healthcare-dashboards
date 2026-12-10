@@ -25,3 +25,7 @@ artifacts/
 
 # Raw Vektis yearly files (download separately, see README)
 data/20[0-9][0-9]_postcode3*.csv
+
+# Vektis download bookkeeping (see fetch_vektis.py)
+data/vektis_manifest.json
+data/.download/

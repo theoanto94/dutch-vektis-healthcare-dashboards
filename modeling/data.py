@@ -1,8 +1,8 @@
 """Data loading, temporal split, and target/feature construction.
 
 Builds the structural feature matrix (no cost columns, so no target leakage),
-derives every target rate as sum(cost cols) / insured_years, and splits at
-2020/2021. Nothing is fitted on the test years — the lat/long imputation
+derives every target rate as sum(cost cols) / insured_years, and splits at the
+config.TRAIN_YEARS / config.TEST_YEARS boundary. Nothing is fitted on the test years — the lat/long imputation
 medians come from the training rows and are applied to both splits.
 """
 

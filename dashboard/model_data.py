@@ -16,11 +16,33 @@ from dashboard.geo import OFFICIAL_NAMES
 from modeling import config
 from modeling.tier4_stacking import STACK_KEY
 
-YEARS = list(config.TEST_YEARS)
+
+
+def _artifact_test_years() -> list[int]:
+    """Test years of the trained models, read from a prediction file.
+
+    The configured split moves as soon as a new Vektis year lands in data/,
+    but artifacts/ keeps the split they were trained on until the models are
+    retrained, and the pages must describe what is on screen.
+    """
+    files = sorted(config.PREDICTIONS_DIR.glob("*.parquet"))
+    if not files:
+        return list(config.TEST_YEARS)
+    with duckdb.connect() as con:
+        years = con.execute(f"SELECT DISTINCT year FROM read_parquet('{files[0]}') "
+                            "ORDER BY 1").fetchall()
+    return [int(y) for (y,) in years] or list(config.TEST_YEARS)
+
+
+YEARS = _artifact_test_years()
+TEST_YEARS = range(YEARS[0], YEARS[-1] + 1)
+TRAIN_YEARS = range(config.FIRST_YEAR, YEARS[0])
+# True when the models predate the newest Vektis data (retrain to refresh).
+STALE = list(TEST_YEARS) != list(config.TEST_YEARS)
 TOTAL = config.TARGET_TOTAL
 MODEL_LABELS = config.MODEL_LABELS
 TARGET_LABELS = config.TARGET_LABELS
-# "Total" first, then the 23 categories.
+# "Total" first, then the cost categories.
 TARGETS = [TOTAL] + [k for k in config.TARGETS if k != TOTAL]
 GENDER_LABELS = {"M": "Male", "V": "Female"}
 TIERS = {

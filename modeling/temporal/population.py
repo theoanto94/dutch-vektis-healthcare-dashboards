@@ -1,8 +1,8 @@
-"""Age x sex exposure growth for the 2024-2030 projection, from CBS.
+"""Age x sex exposure growth for the projection to 2030, from CBS.
 
 The projection holds each cell's cost-rate model fixed and needs a path for
 its exposure (insured_years, number_of_insured). A single national growth
-rate would freeze the 2023 age mix, yet 2024-2030 is when the large post-war
+rate would freeze the base-year age mix, yet the late 2020s are when the large post-war
 cohorts move into the 75+ bands. This module builds one growth factor per
 (Vektis age band, gender, year) from the CBS core population forecast
 (kernprognose 2024-2070), so each band grows or shrinks as CBS projects.
@@ -10,14 +10,14 @@ cohorts move into the 75+ bands. This module builds one growth factor per
 Sources (CBS StatLine OData, cached as one tidy CSV in ``data/external/``):
 
 * 7461BEV  — observed population on 1 January by sex and 5-year age band;
-  used for 1 Jan 2023 and 1 Jan 2024, the base of the forecast vintage.
+  used for 1 January of the base year B (the newest Vektis year) and B+1.
 * 86041NED — kernprognose 2024-2070, population on 1 January 2025-2070 by sex
-  and age. Only this forecast vintage is used from 2025 on (no later
-  observations), so the scenario is the one CBS published in December 2024.
+  and age, used from B+2 on (and for B+1 if CBS has not observed it yet), so
+  the scenario is the one CBS published in December 2024.
 
 The exposure of cost year h approximates the mid-year population,
-``(P[1 Jan h] + P[1 Jan h+1]) / 2``, and the factor is relative to 2023:
-``g(a, s, h) = Pmid(a, s, h) / Pmid(a, s, 2023)``.
+``(P[1 Jan h] + P[1 Jan h+1]) / 2``, and the factor is relative to B:
+``g(a, s, h) = Pmid(a, s, h) / Pmid(a, s, B)``.
 
     uv run python -m modeling.temporal.population   # download (if needed) + print
 """
@@ -40,8 +40,9 @@ POPULATION_CSV = EXTERNAL_DIR / "cbs_population_age_sex.csv"
 
 ODATA = "https://opendata.cbs.nl/ODataApi/odata/{table}/TypedDataSet"
 OBSERVED_TABLE, FORECAST_TABLE = "7461BEV", "86041NED"
-OBSERVED_YEARS = (2023, 2024)       # 1 January, observed
-FORECAST_JAN1_YEARS = range(2025, max(tcfg.FORECAST_YEARS) + 2)  # up to 1 Jan 2031
+_BASE = tcfg.FORECAST_BASE_YEAR
+OBSERVED_YEARS = (_BASE, _BASE + 1)                                   # 1 January, observed
+FORECAST_JAN1_YEARS = range(_BASE + 2, max(tcfg.FORECAST_YEARS) + 2)  # up to 1 Jan 2031
 
 _SEX = {"3000": "M", "4000": "V"}   # CBS Mannen / Vrouwen -> Vektis M / V
 
@@ -78,13 +79,32 @@ def _fetch(table: str, years, value_col: str, extra_filter: str = "") -> pd.Data
     })
 
 
+def _cache_ok(df: pd.DataFrame) -> bool:
+    """The cache spans this projection and observes its base year."""
+    years = set(df["jan1_year"])
+    observed = set(df.loc[df["source"] == OBSERVED_TABLE, "jan1_year"])
+    return (set(OBSERVED_YEARS) | set(FORECAST_JAN1_YEARS)) <= years and _BASE in observed
+
+
 def download(force: bool = False) -> pd.DataFrame:
-    """Fetch both CBS tables and cache the tidy result (idempotent)."""
+    """Fetch both CBS tables and cache the tidy result.
+
+    The cache is reused while it covers the current base year and horizon, so
+    a new Vektis year triggers exactly one re-download.
+    """
     if POPULATION_CSV.exists() and not force:
-        return pd.read_csv(POPULATION_CSV)
+        cached = pd.read_csv(POPULATION_CSV)
+        if _cache_ok(cached):
+            return cached
+        print(f"{POPULATION_CSV.name} does not cover base year {_BASE}; re-downloading")
     obs = _fetch(OBSERVED_TABLE, OBSERVED_YEARS, "Bevolking_1",
                  " and BurgerlijkeStaat eq 'T001019'")
-    fc = _fetch(FORECAST_TABLE, FORECAST_JAN1_YEARS, "BevolkingOp1Januari_1")
+    if _BASE not in set(obs["jan1_year"]):
+        raise SystemExit(f"CBS {OBSERVED_TABLE} has no 1 January {_BASE} population yet.")
+    # Not yet observed -> take the forecast vintage for that 1 January too.
+    fc_years = [y for y in OBSERVED_YEARS if y not in set(obs["jan1_year"])]
+    fc = _fetch(FORECAST_TABLE, list(fc_years) + list(FORECAST_JAN1_YEARS),
+                "BevolkingOp1Januari_1")
     tidy = (pd.concat([obs, fc], ignore_index=True)
             .groupby(["source", "jan1_year", "gender", "age_group"], as_index=False)["population"].sum())
     EXTERNAL_DIR.mkdir(parents=True, exist_ok=True)
@@ -95,7 +115,7 @@ def download(force: bool = False) -> pd.DataFrame:
 
 @lru_cache(maxsize=1)
 def midyear_population() -> pd.DataFrame:
-    """Approximate mid-year population per (year, age_group, gender), 2023-2030."""
+    """Approximate mid-year population per (year, age_group, gender), base year to 2030."""
     jan1 = download().set_index(["jan1_year", "age_group", "gender"])["population"]
     rows = []
     for h in range(tcfg.FORECAST_BASE_YEAR, max(tcfg.FORECAST_YEARS) + 1):
@@ -108,7 +128,7 @@ def midyear_population() -> pd.DataFrame:
 
 
 def growth_factors() -> pd.DataFrame:
-    """g(age_group, gender, year) = Pmid(h) / Pmid(2023) as ``factor_age_sex``.
+    """g(age_group, gender, year) = Pmid(h) / Pmid(base year) as ``factor_age_sex``.
 
     Each band grows by its own CBS factor, so the projected age mix ages.
     """
@@ -121,7 +141,7 @@ def growth_factors() -> pd.DataFrame:
 
 
 def exposure_factor(rows: pd.DataFrame, year: int, scenario: str) -> np.ndarray:
-    """Per-row multiplier on 2023 exposure for forecast *year* under *scenario*.
+    """Per-row multiplier on base-year exposure for forecast *year* under *scenario*.
 
     ``cbs_age_sex`` — each band's own CBS growth (ageing);
     ``uniform:<r>`` — a fixed annual rate r for every band (legacy check).
@@ -142,12 +162,12 @@ def main() -> None:
     g = growth_factors()
     pd.set_option("display.width", 200)
     piv = g.pivot_table(index="age_group", columns="year", values="factor_age_sex", aggfunc="mean")
-    print("Mean (M/V) CBS growth factor vs 2023 by band:\n", piv.round(3).to_string())
+    print(f"Mean (M/V) CBS growth factor vs {_BASE} by band:\n", piv.round(3).to_string())
     tot = g.groupby("year")["population"].sum()
     old = g[g["age_group"].isin(["75-79", "80-84", "85-89", "90+"])].groupby("year")["population"].sum()
     cagr = (tot.iloc[-1] / tot.iloc[0]) ** (1 / (len(tot) - 1)) - 1
     print("\nTotal mid-year population (M):", (tot / 1e6).round(3).to_dict())
-    print(f"CAGR 2023-2030: {cagr:+.3%}; 75+ share:", (100 * old / tot).round(2).to_dict())
+    print(f"CAGR {_BASE}-{max(tcfg.FORECAST_YEARS)}: {cagr:+.3%}; 75+ share:", (100 * old / tot).round(2).to_dict())
 
 
 if __name__ == "__main__":

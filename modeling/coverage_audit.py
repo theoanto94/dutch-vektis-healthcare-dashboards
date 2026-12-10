@@ -14,7 +14,7 @@ This script documents those steps and separates them from like-for-like growth:
 * mental-health sub-columns straight from the raw CSVs (nominal euros), since
   the ``claims`` table only keeps the roll-up plus the post-2021 components;
 * the national cost rate on all 23 categories vs a *fixed basket* of the
-  categories present in every year, both raw and standardised to the 2023
+  categories present in every year, both raw and standardised to the last year's
   age x gender mix of insured-years.
 
 Read-only on ``identifier.db``; writes ``artifacts/coverage/``.
@@ -40,17 +40,7 @@ STANDARD_YEAR = LAST_YEAR  # age x gender mix used for standardisation
 
 # Raw mental-health columns (translated names), summed into
 # costs_mental_health_total by preprocessing.py.
-RAW_MENTAL_HEALTH_COLUMNS: list[str] = [
-    "costs_secondary_mental_health",
-    "costs_primary_psychological_care",
-    "costs_specialist_mental_health",
-    "costs_general_basic_mental_health",
-    "costs_longterm_mental_health",
-    "costs_mental_health_innovation",
-    "costs_mental_health_consultations",
-    "costs_inpatient_mental_health",
-    "costs_other_mental_health_services",
-]
+RAW_MENTAL_HEALTH_COLUMNS: list[str] = config.vektis_schema.mental_health_components()
 
 
 def _cagr(first: float, last: float, years: int) -> float:
@@ -97,7 +87,7 @@ def category_coverage(cells: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
             "last_nonzero_year": int(nz.index.max()) if len(nz) else None,
             "continuous": bool(len(nz) == len(s)),
             "cost_first_year_meur": float(nz.iloc[0] / 1e6) if len(nz) else 0.0,
-            "cost_2023_meur": float(s.loc[LAST_YEAR] / 1e6),
+            "cost_last_year_meur": float(s.loc[LAST_YEAR] / 1e6),
             "flags": "; ".join(jumps),
         })
     return national, pd.DataFrame(rows)
@@ -174,7 +164,7 @@ def growth_decomposition(cells: pd.DataFrame, summary: pd.DataFrame) -> dict:
             "standardised_growth_total": float(std[LAST_YEAR] / std[FIRST_YEAR] - 1),
             "standardised_cagr": _cagr(std[FIRST_YEAR], std[LAST_YEAR], n_years),
         }
-    # Pure composition effect: 2023 rates (all 23) applied to each year's mix.
+    # Pure composition effect: last-year rates (all categories) applied to each year's mix.
     c = cells.assign(_c=cells[config.COST_COLUMNS].fillna(0.0).sum(axis=1))
     grp = c.groupby(["year", "age_group", "gender"])[["_c", config.WEIGHT_COLUMN]].sum()
     rate_std = (grp["_c"] / grp[config.WEIGHT_COLUMN]).loc[STANDARD_YEAR]
@@ -207,7 +197,7 @@ def main() -> None:
     print(summary.drop(columns="column").to_string(index=False))
     print("\nRaw mental-health columns, nominal €M:")
     print((mh / 1e6).round(1).to_string())
-    print("\nNational rate growth 2011-2023:")
+    print(f"\nNational rate growth {FIRST_YEAR}-{LAST_YEAR}:")
     for name, b in growth["baskets"].items():
         print(f"  {name:32s} n={b['n_categories']:2d}  crude {b['crude_growth_total']:+.1%} "
               f"(CAGR {b['crude_cagr']:+.2%})  std {b['standardised_growth_total']:+.1%} "

@@ -7,38 +7,15 @@ from typing import Optional
 import duckdb
 import pandas as pd
 
+import vektis_schema
 from dashboard.geo import OFFICIAL_NAMES
 
 ROOT    = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "identifier.db"
 
-# Display label → DuckDB column
-COST_CATEGORIES = {
-    "Total (all categories)":             "ALL",
-    "Medical specialist care":            "costs_medical_specialist_care_real",
-    "Pharmacy":                           "costs_pharmacy_real",
-    "GP — registration fee":              "costs_gp_registration_fee_real",
-    "GP — consultation":                  "costs_gp_consultation_real",
-    "GP — multidisciplinary care":        "costs_gp_multidisciplinary_care_real",
-    "GP — other":                         "costs_gp_other_real",
-    "Medical aids":                       "costs_medical_aids_real",
-    "Dental care":                        "costs_dental_care_real",
-    "Physiotherapy":                      "costs_physiotherapy_real",
-    "Paramedical (other)":                "costs_paramedical_other_real",
-    "Patient transport — seated":         "costs_patient_transport_seated_real",
-    "Patient transport — ambulance":      "costs_patient_transport_ambulance_real",
-    "Maternity care":                     "costs_maternity_care_real",
-    "Obstetric care":                     "costs_obstetric_care_real",
-    "Cross-border care":                  "costs_cross_border_care_real",
-    "Primary care support":               "costs_primary_care_support_real",
-    "Geriatric rehabilitation":           "costs_geriatric_rehabilitation_real",
-    "Primary care residence":             "costs_primary_care_residence_real",
-    "Nursing care":                       "costs_nursing_care_real",
-    "Medical care (specific patients)":   "costs_medical_care_specific_patients_real",
-    "Integrated birth care":              "costs_integrated_birth_care_real",
-    "Mental health (total)":              "costs_mental_health_total_real",
-    "Other":                              "costs_other_real",
-}
+# Display label → DuckDB column, shared with the models via vektis_schema
+# (which also picks up categories added for newer Vektis files).
+COST_CATEGORIES = {"Total (all categories)": "ALL", **vektis_schema.COST_CATEGORIES}
 CATEGORY_LABELS = {col: label for label, col in COST_CATEGORIES.items()}
 COST_COLUMNS = [c for c in COST_CATEGORIES.values() if c != "ALL"]
 TOTAL_EXPR   = " + ".join(f"COALESCE({c}, 0)" for c in COST_COLUMNS)

@@ -1,6 +1,6 @@
 """Training orchestration — fit every base model on all 24 targets.
 
-Each base model is refit on the full 2011-2020 training set for every target,
+Each base model is refit on the full training set (config.TRAIN_YEARS) for every target,
 using the params tuned once on the total. Timing records feed the dashboard's
 computational-cost table. The tier-4 stack is built in tier4_stacking.py.
 

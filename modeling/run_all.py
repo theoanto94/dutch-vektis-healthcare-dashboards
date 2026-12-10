@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from . import evaluate, tier4_stacking, train, tune
+from . import config, evaluate, tier4_stacking, train, tune
 
 
 def main() -> None:
@@ -23,7 +23,7 @@ def main() -> None:
     print("=" * 70, "\n[3/4] Stacking ensemble (OOF + Ridge meta)\n", "=" * 70)
     tier4_stacking.main()
 
-    print("=" * 70, "\n[4/4] Held-out evaluation (2021-2023)\n", "=" * 70)
+    print("=" * 70, f"\n[4/4] Held-out evaluation ({config.year_span(config.TEST_YEARS)})\n", "=" * 70)
     evaluate.main()
 
     print(f"\nPipeline complete in {(time.time() - t0) / 60:.1f} min.")

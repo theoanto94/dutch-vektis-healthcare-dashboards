@@ -1,4 +1,4 @@
-"""Held-out evaluation on 2021-2023 — touched exactly once.
+"""Held-out evaluation on config.TEST_YEARS — touched exactly once.
 
 The only place the test split is read. Predicts every (model, target) from the
 persisted models and writes what the results dashboard consumes: row-level
@@ -168,7 +168,7 @@ def main(models: list[str] | None = None, learning_curves: bool = True) -> None:
     _upsert(config.METRICS_DIR / "by_gementee.parquet", pd.concat(by_gem, ignore_index=True))
 
     tot = ov[ov["target"] == config.TARGET_TOTAL].sort_values("rmse")
-    print("\nTotal-target leaderboard (test 2021-2023):")
+    print(f"\nTotal-target leaderboard (test {config.year_span(config.TEST_YEARS)}):")
     print(tot[["model", "r2", "rmse", "mae", "mape"]].to_string(index=False))
 
 

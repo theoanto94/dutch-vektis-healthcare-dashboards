@@ -1,7 +1,7 @@
 [project]
 name = "dutch-vektis-healthcare-dashboards"
 version = "0.1.0"
-description = "Dashboards for Dutch healthcare costs by postal code area (Vektis open data, 2011-2023)"
+description = "Dashboards for Dutch healthcare costs by postal code area (Vektis open data, 2011 to the newest published year)"
 requires-python = ">=3.9"
 dependencies = [
     "catboost>=1.2.10",

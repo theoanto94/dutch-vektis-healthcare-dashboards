@@ -1,7 +1,14 @@
-"""Central configuration for Phase 2 modeling. Importing this performs no I/O."""
+"""Central configuration for Phase 2 modeling.
+
+Importing this only lists the yearly Vektis files in ``data/`` (to derive the
+year range) and reads ``data/column_translations.json`` through
+``vektis_schema``; it touches neither the database nor the artifacts.
+"""
 
 from __future__ import annotations
 
+import re
+import sys
 from pathlib import Path
 
 RANDOM_STATE: int = 42
@@ -17,6 +24,11 @@ LEARNING_CURVE_SIZES: tuple[int, ...] = (
 
 ROOT: Path = Path(__file__).resolve().parent.parent
 DB_PATH: Path = ROOT / "identifier.db"
+DATA_DIR: Path = ROOT / "data"
+
+if str(ROOT) not in sys.path:  # vektis_schema sits at the repository root
+    sys.path.insert(0, str(ROOT))
+import vektis_schema  # noqa: E402
 
 ARTIFACTS: Path = ROOT / "artifacts"
 MODELS_DIR: Path = ARTIFACTS / "models"
@@ -39,37 +51,48 @@ def ensure_dirs() -> None:
         d.mkdir(parents=True, exist_ok=True)
 
 
-# Temporal hold-out, never a random split.
-TRAIN_YEARS: range = range(2011, 2021)
-TEST_YEARS: range = range(2021, 2024)
+# Used when no yearly files are present (fresh clone before the first fetch,
+# tests): the thesis panel.
+DEFAULT_YEARS: tuple[int, int] = (2011, 2023)
 
-# Mirrors COST_COLUMNS in app.py. Uses the mental-health roll-up rather than
-# its sub-components, to avoid double counting.
-COST_CATEGORIES: dict[str, str] = {
-    "Medical specialist care":          "costs_medical_specialist_care_real",
-    "Pharmacy":                         "costs_pharmacy_real",
-    "GP — registration fee":            "costs_gp_registration_fee_real",
-    "GP — consultation":                "costs_gp_consultation_real",
-    "GP — multidisciplinary care":      "costs_gp_multidisciplinary_care_real",
-    "GP — other":                       "costs_gp_other_real",
-    "Medical aids":                     "costs_medical_aids_real",
-    "Dental care":                      "costs_dental_care_real",
-    "Physiotherapy":                    "costs_physiotherapy_real",
-    "Paramedical (other)":              "costs_paramedical_other_real",
-    "Patient transport — seated":       "costs_patient_transport_seated_real",
-    "Patient transport — ambulance":    "costs_patient_transport_ambulance_real",
-    "Maternity care":                   "costs_maternity_care_real",
-    "Obstetric care":                   "costs_obstetric_care_real",
-    "Cross-border care":                "costs_cross_border_care_real",
-    "Primary care support":             "costs_primary_care_support_real",
-    "Geriatric rehabilitation":         "costs_geriatric_rehabilitation_real",
-    "Primary care residence":           "costs_primary_care_residence_real",
-    "Nursing care":                     "costs_nursing_care_real",
-    "Medical care (specific patients)": "costs_medical_care_specific_patients_real",
-    "Integrated birth care":            "costs_integrated_birth_care_real",
-    "Mental health (total)":            "costs_mental_health_total_real",
-    "Other":                            "costs_other_real",
-}
+# The test window is always the most recent TEST_WINDOW observed years, so the
+# split rolls forward as Vektis publishes new years.
+TEST_WINDOW: int = 3
+
+
+def observed_years(data_dir: Path = DATA_DIR) -> tuple[int, int]:
+    """(first, last) year of the yearly Vektis files in *data_dir*."""
+    years = set()
+    for p in data_dir.glob("*_postcode3*.csv"):
+        m = re.match(r"(\d{4})_postcode3", p.name)
+        if m:
+            years.add(int(m.group(1)))
+    return (min(years), max(years)) if years else DEFAULT_YEARS
+
+
+def split_years(first: int, last: int, window: int = TEST_WINDOW) -> tuple[range, range]:
+    """Temporal hold-out: (train, test) year ranges, never a random split."""
+    test = range(last - window + 1, last + 1)
+    train = range(first, test.start)
+    if len(train) < 2:
+        raise ValueError(f"Too few training years for {first}-{last} with a "
+                         f"{window}-year test window")
+    return train, test
+
+
+FIRST_YEAR, LAST_YEAR = observed_years()
+TRAIN_YEARS, TEST_YEARS = split_years(FIRST_YEAR, LAST_YEAR)
+
+
+def year_span(years: range) -> str:
+    """``range(2011, 2022)`` -> ``'2011–2021'`` for labels."""
+    return f"{years.start}–{years.stop - 1}"
+
+
+# Mirrors COST_COLUMNS in dashboard/data.py; both come from vektis_schema.
+# Uses the mental-health roll-up rather than its sub-components, to avoid
+# double counting.
+COST_CATEGORIES: dict[str, str] = vektis_schema.real_cost_categories()
 
 COST_COLUMNS: list[str] = list(COST_CATEGORIES.values())
 

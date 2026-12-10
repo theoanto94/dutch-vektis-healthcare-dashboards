@@ -2,12 +2,14 @@
 
 Seven configs — persistence, plus three fitted models under each of the two
 treatments — evaluated under two recursive protocols, where each year's
-prediction feeds the next year's lag just as the 2024-2030 projection does:
+prediction feeds the next year's lag just as the projection to 2030 does:
 
-  structural_mirror  seed from actual 2020, predict 2021 -> 2022 -> 2023,
-                     mirroring the Phase 2 split. Base treatment only.
-  head_to_head       seed from actual 2021, predict 2022 -> 2023, identical
-                     for every candidate, so only the training set differs.
+  structural_mirror  seed from the last training year's actuals, predict
+                     every test year in turn, mirroring the Phase 2 split
+                     (thesis data: 2020 -> 2021 -> 2022 -> 2023). Base only.
+  head_to_head       seed from the first test year's actuals, predict the
+                     rest (thesis data: 2021 -> 2022 -> 2023), identical for
+                     every candidate, so only the training set differs.
 
 Both score the same entities, insured-years-weighted. The head-to-head RMSE
 picks the winner, written to winner.json with the full leaderboard.
@@ -47,6 +49,10 @@ PROTOCOL_H2H = "head_to_head"
 # Passed to factory.build so the shared preprocessor keeps the lag instead of
 # dropping it as an undeclared column.
 NUMERIC_FEATURES = base.NUMERIC_FEATURES + [tcfg.LAG_COL]
+
+
+def _span(years: tuple[int, ...]) -> str:
+    return f"{min(years)}-{max(years)}"
 
 
 def build(model_key: str) -> Pipeline:
@@ -202,8 +208,8 @@ def select_winner(metrics: pd.DataFrame) -> dict:
         "model": top["model"],
         "treatment": top["treatment"],
         "rmse": top["rmse"],
-        "selection": ("recursive weighted RMSE, common 2022-2023 protocol "
-                      "seeded from actual 2021"),
+        "selection": (f"recursive weighted RMSE, common {_span(tcfg.H2H_EVAL_YEARS)} "
+                      f"protocol seeded from actual {tcfg.H2H_SEED_YEAR}"),
         "leaderboard": leaderboard,
     }
 
@@ -227,9 +233,11 @@ def main() -> None:
     tcfg.WINNER_PATH.write_text(json.dumps(winner, indent=2))
 
     _print_table(metrics, PROTOCOL_MIRROR,
-                 "Structural mirror (train 2011-2020, recursive 2021-2023):")
+                 f"Structural mirror (train {tcfg.TRAIN_START_TARGET_YEAR - 1}-"
+                 f"{tcfg.TRAIN_END}, recursive {_span(tcfg.MIRROR_EVAL_YEARS)}):")
     _print_table(metrics, PROTOCOL_H2H,
-                 "Head-to-head (common recursive 2022-2023, seeded from 2021):")
+                 f"Head-to-head (common recursive {_span(tcfg.H2H_EVAL_YEARS)}, "
+                 f"seeded from {tcfg.H2H_SEED_YEAR}):")
     print(f"\nWinner: {winner['model']} / {winner['treatment']} "
           f"(weighted RMSE €{winner['rmse']:,.1f})")
     print(f"Wrote {tcfg.EXPERIMENTS_PATH} and {tcfg.WINNER_PATH}")

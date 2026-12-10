@@ -1,6 +1,6 @@
 """Per-test-year metrics and signed bias for every model (post-hoc).
 
-The held-out period 2021-2023 is a forecast horizon, so pooled metrics hide
+The held-out period (config.TEST_YEARS) is a forecast horizon, so pooled metrics hide
 whether error grows with distance from the training window. This reads the
 row-level predictions written by ``evaluate`` (no retraining, no test-set
 refitting) and reports, per model x test year on the total target:

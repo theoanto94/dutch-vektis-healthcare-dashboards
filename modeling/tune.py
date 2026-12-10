@@ -1,6 +1,6 @@
 """Hyperparameter tuning — weighted K-Fold grid search on the total target.
 
-Runs once on the total target within the 2011-2020 training set; the best
+Runs once on the total target within the training years (config.TRAIN_YEARS); the best
 params are persisted and reused to refit every per-category target.
 
 The search is hand-rolled rather than GridSearchCV so the CV score itself is

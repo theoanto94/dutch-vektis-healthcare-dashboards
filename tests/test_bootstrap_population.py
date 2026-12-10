@@ -12,7 +12,13 @@ import pytest
 
 from modeling.bootstrap_ci import bootstrap_metrics
 from modeling.metrics import weighted_metrics
-from modeling.temporal import population
+from modeling.temporal import config as tcfg, population
+
+
+def _cache_covers_base_year() -> bool:
+    # Never hit CBS from the tests: skip unless the cache already fits.
+    return (population.POPULATION_CSV.exists()
+            and population._cache_ok(pd.read_csv(population.POPULATION_CSV)))
 
 
 class TestBootstrap:
@@ -37,11 +43,12 @@ class TestBootstrap:
         assert all("delta_rmse_vs_baseline" not in e for e in r.values())
 
 
-@pytest.mark.skipif(not population.POPULATION_CSV.exists(), reason="CBS extract not downloaded")
+@pytest.mark.skipif(not _cache_covers_base_year(),
+                    reason="CBS extract not downloaded for this base year")
 class TestPopulation:
     def test_factors_reproduce_cbs_totals(self):
         g = population.growth_factors()
-        base = g[g["year"] == 2023].set_index(["age_group", "gender"])["population"]
+        base = g[g["year"] == tcfg.FORECAST_BASE_YEAR].set_index(["age_group", "gender"])["population"]
         for year, sub in g.groupby("year"):
             implied = (base.reindex(pd.MultiIndex.from_frame(sub[["age_group", "gender"]])).to_numpy()
                        * sub["factor_age_sex"].to_numpy()).sum()
@@ -51,4 +58,5 @@ class TestPopulation:
         rows = pd.DataFrame({"age_group": ["80-84", "00-04"], "gender": ["V", "M"]})
         ageing = population.exposure_factor(rows, 2030, "cbs_age_sex")
         assert ageing[0] > ageing[1]                   # the 80-84 band outgrows toddlers
-        assert population.exposure_factor(rows, 2025, "uniform:0.01")[0] == pytest.approx(1.01 ** 2)
+        h = tcfg.FORECAST_BASE_YEAR + 2
+        assert population.exposure_factor(rows, h, "uniform:0.01")[0] == pytest.approx(1.01 ** 2)
